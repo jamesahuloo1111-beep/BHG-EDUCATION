@@ -1,0 +1,6 @@
+{
+  "name": "B.H.G Education Consult",
+  "description": "A modern, professional, and elegant website for By His Grace Education Consult, reflecting academic excellence and unique elegance.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,910 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, BookOpen, CheckCircle2, GraduationCap, KeyRound, Mail, ShieldCheck, UserCheck } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { api } from '../lib/api';
+import {
+  getAllCatalogSubjects,
+  groupTeacherSubjectsByLevelAndCategory,
+  makeTeacherSubjectKey,
+} from '../lib/curriculumCatalog';
+import { resolveUserTrack, SHS_PROGRAMMES } from '../lib/packages';
+import type { Course, ShsProgramme, TeacherAssignedSubject } from '../types/lms';
+import { LogoIcon } from '../components/Layout';
+
+type PortalSection = 'student' | 'teacher' | 'admin';
+
+function resolveInitialSection(rawTab: string | null): PortalSection {
+  if (rawTab === 'teacher' || rawTab === 'instructor') return 'teacher';
+  if (rawTab === 'admin') return 'admin';
+  return 'student';
+}
+
+export const LoginPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const redirect = searchParams.get('redirect') || '';
+  const tabParam = searchParams.get('tab');
+  const resetTokenParam = searchParams.get('resetToken') || '';
+  const emailParam = searchParams.get('email') || '';
+
+  const navigate = useNavigate();
+  const { user, login, register, adminLogin, claimAdmin } = useAuth();
+
+  const [section, setSection] = useState<PortalSection>(() => resolveInitialSection(tabParam));
+  const [studentMode, setStudentMode] = useState<'signin' | 'register'>('signin');
+  const [teacherMode, setTeacherMode] = useState<'signin' | 'register'>('signin');
+
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  // Student Sign-In & Registration
+  const [studentEmail, setStudentEmail] = useState('');
+  const [studentPassword, setStudentPassword] = useState('');
+  const [studentName, setStudentName] = useState('');
+  const [studentGrade, setStudentGrade] = useState('JHS 3 / BECE');
+  const [studentShsProgramme, setStudentShsProgramme] = useState<ShsProgramme>('Science');
+
+  // Teacher Sign-In & Registration
+  const [teacherEmail, setTeacherEmail] = useState('');
+  const [teacherPassword, setTeacherPassword] = useState('');
+  const [teacherName, setTeacherName] = useState('');
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [selectedTeacherSubjects, setSelectedTeacherSubjects] = useState<TeacherAssignedSubject[]>([]);
+
+  // Password Recovery (Students & Teachers)
+  const [recoveryRole, setRecoveryRole] = useState<'student' | 'instructor' | null>(() =>
+    resetTokenParam ? (resolveInitialSection(tabParam) === 'teacher' ? 'instructor' : 'student') : null
+  );
+  const [recoveryStep, setRecoveryStep] = useState<'request' | 'confirm'>(() =>
+    resetTokenParam ? 'confirm' : 'request'
+  );
+  const [recoveryEmail, setRecoveryEmail] = useState(() => emailParam);
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryToken, setRecoveryToken] = useState(() => resetTokenParam);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+
+  // Administration
+  const [adminStatus, setAdminStatus] = useState<{ configuredViaEnv: boolean; claimed: boolean } | null>(null);
+  const [adminPasscode, setAdminPasscode] = useState('');
+  const [claimName, setClaimName] = useState('B.H.G Administrator');
+  const [claimEmail, setClaimEmail] = useState('bhgeduconsult7@gmail.com');
+
+  useEffect(() => {
+    setSection(resolveInitialSection(tabParam));
+    setError('');
+    if (resetTokenParam) {
+      setRecoveryRole(resolveInitialSection(tabParam) === 'teacher' ? 'instructor' : 'student');
+      setRecoveryStep('confirm');
+      setRecoveryToken(resetTokenParam);
+      if (emailParam) setRecoveryEmail(emailParam);
+    }
+  }, [tabParam, resetTokenParam, emailParam]);
+
+  useEffect(() => {
+    api
+      .getAdminStatus()
+      .then(setAdminStatus)
+      .catch(() => {});
+    api
+      .getCourses()
+      .then((res) => setCourses(Array.isArray(res?.courses) ? res.courses : []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      if (user.role === 'instructor' && (user.teacherStatus !== 'Verified' || user.isSuspended)) {
+        navigate('/become-a-teacher', { replace: true });
+      } else if (redirect) {
+        navigate(redirect, { replace: true });
+      } else {
+        navigate(
+          user.role === 'admin' ? '/admin' : user.role === 'instructor' ? '/teacher' : '/portal',
+          { replace: true }
+        );
+      }
+    }
+  }, [user, redirect, navigate]);
+
+  const openRecovery = (role: 'student' | 'instructor') => {
+    setRecoveryRole(role);
+    setRecoveryStep('request');
+    setRecoveryEmail(role === 'student' ? studentEmail : teacherEmail);
+    setRecoveryCode('');
+    setRecoveryToken('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setError('');
+    setNotice('');
+  };
+
+  const closeRecovery = () => {
+    setRecoveryRole(null);
+    setRecoveryStep('request');
+    setRecoveryCode('');
+    setRecoveryToken('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setError('');
+    if (resetTokenParam) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('resetToken');
+      nextParams.delete('email');
+      setSearchParams(nextParams, { replace: true });
+    }
+  };
+
+  const handleRequestRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recoveryRole) return;
+    setError('');
+    setNotice('');
+    setRecoveryLoading(true);
+    try {
+      const res = await api.forgotPassword({
+        email: recoveryEmail.trim(),
+        role: recoveryRole,
+      });
+      setNotice(res.message);
+      setRecoveryToken('');
+      setRecoveryStep('confirm');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit password recovery request.');
+    } finally {
+      setRecoveryLoading(false);
+    }
+  };
+
+  const handleConfirmReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    if (newPassword !== confirmNewPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    setRecoveryLoading(true);
+    try {
+      const res = await api.resetPassword({
+        email: recoveryEmail.trim(),
+        code: recoveryToken ? undefined : recoveryCode.trim(),
+        token: recoveryToken || undefined,
+        newPassword,
+      });
+      const resolvedEmail = recoveryEmail.trim();
+      const targetRole = res.role;
+      if (targetRole === 'instructor') {
+        setSection('teacher');
+        setTeacherMode('signin');
+        setTeacherEmail(resolvedEmail);
+        setTeacherPassword('');
+      } else {
+        setSection('student');
+        setStudentMode('signin');
+        setStudentEmail(resolvedEmail);
+        setStudentPassword('');
+      }
+      closeRecovery();
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reset password.');
+    } finally {
+      setRecoveryLoading(false);
+    }
+  };
+
+  const handleStudentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setLoading(true);
+    try {
+      if (studentMode === 'signin') {
+        await login(studentEmail, studentPassword, 'student');
+      } else {
+        const track = resolveUserTrack(studentGrade);
+        await register({
+          name: studentName,
+          email: studentEmail,
+          password: studentPassword,
+          gradeLevel: studentGrade,
+          shsProgramme: track === 'SHS / WASSCE' ? studentShsProgramme : undefined,
+          role: 'student',
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to access Student Portal.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const catalogSubjects = getAllCatalogSubjects(courses);
+  const groupedCatalogSubjects = groupTeacherSubjectsByLevelAndCategory(catalogSubjects);
+
+  const toggleTeacherSubject = (subjectItem: TeacherAssignedSubject) => {
+    const targetKey = makeTeacherSubjectKey(subjectItem);
+    setSelectedTeacherSubjects((prev) => {
+      const exists = prev.some((item) => makeTeacherSubjectKey(item) === targetKey);
+      return exists ? prev.filter((item) => makeTeacherSubjectKey(item) !== targetKey) : [...prev, subjectItem];
+    });
+  };
+
+  const handleTeacherSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    if (teacherMode === 'register' && selectedTeacherSubjects.length === 0) {
+      setError('Please select at least 1 assigned teaching subject (you may choose 1, 2, 3, 4 or more).');
+      return;
+    }
+    setLoading(true);
+    try {
+      if (teacherMode === 'signin') {
+        await login(teacherEmail, teacherPassword, 'instructor');
+      } else {
+        const specializationLabel = Array.from(
+          new Set(selectedTeacherSubjects.map((s) => s.subjectName))
+        ).join(', ');
+        await register({
+          name: teacherName,
+          email: teacherEmail,
+          password: teacherPassword,
+          gradeLevel: 'Faculty Tutor',
+          role: 'instructor',
+          subjectSpecialization: specializationLabel,
+          assignedSubjects: selectedTeacherSubjects,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to access Teachers Portal.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setLoading(true);
+    try {
+      const needsClaim = adminStatus && !adminStatus.configuredViaEnv && !adminStatus.claimed;
+      if (needsClaim) {
+        await claimAdmin({ name: claimName, email: claimEmail, passcode: adminPasscode });
+      } else {
+        await adminLogin(adminPasscode);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Administrator verification failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const needsFirstRunClaim = Boolean(adminStatus && !adminStatus.configuredViaEnv && !adminStatus.claimed);
+
+  const renderRecoveryPanel = (portalRole: 'student' | 'instructor') => {
+    const portalLabel = portalRole === 'instructor' ? 'Teachers Portal' : 'Student Portal';
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between gap-3 border-b border-brand-navy/10 pb-3">
+          <div>
+            <h2 className="font-serif text-xl font-bold text-brand-navy">Reset {portalLabel} Password</h2>
+            <p className="text-xs text-brand-navy/60">
+              Recover your account with your registered email address.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={closeRecovery}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:text-brand-gold whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
+          </button>
+        </div>
+
+        {recoveryStep === 'request' ? (
+          <form onSubmit={handleRequestRecovery} className="space-y-4">
+            <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/75 leading-relaxed">
+              Enter the email address registered on your {portalLabel} account. We will send a 6-digit recovery code and direct reset link (valid for 15 minutes).
+            </div>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-brand-navy">Registered Email Address</span>
+              <input
+                required
+                type="email"
+                value={recoveryEmail}
+                onChange={(e) => setRecoveryEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                placeholder={portalRole === 'instructor' ? 'teacher@bhgeduconsult.com' : 'student@example.com'}
+              />
+            </label>
+
+            <button
+              type="submit"
+              disabled={recoveryLoading}
+              className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <Mail className="w-4 h-4" />
+              {recoveryLoading ? 'Sending Recovery Code...' : 'Send Recovery Code'}
+            </button>
+
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setRecoveryStep('confirm');
+                }}
+                className="text-xs font-semibold text-brand-navy/75 hover:text-brand-gold underline"
+              >
+                I already have a 6-digit recovery code
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleConfirmReset} className="space-y-4">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-brand-navy">Registered Email Address</span>
+              <input
+                required
+                type="email"
+                value={recoveryEmail}
+                onChange={(e) => setRecoveryEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                placeholder={portalRole === 'instructor' ? 'teacher@bhgeduconsult.com' : 'student@example.com'}
+              />
+            </label>
+
+            {recoveryToken ? (
+              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 text-xs text-emerald-900">
+                <span className="flex items-center gap-2 font-medium">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  Email reset link verified. Choose your new password below.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRecoveryToken('')}
+                  className="font-semibold underline whitespace-nowrap shrink-0"
+                >
+                  Use 6-digit code instead
+                </button>
+              </div>
+            ) : (
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-brand-navy">6-Digit Recovery Code</span>
+                <input
+                  required
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  pattern="\d{6}"
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm font-mono tracking-[0.25em] tabular-nums"
+                  placeholder="000000"
+                />
+              </label>
+            )}
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-brand-navy">New Password (min 6 characters)</span>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                placeholder="Create a new password"
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-brand-navy">Confirm New Password</span>
+              <input
+                required
+                minLength={6}
+                type="password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                placeholder="Re-enter your new password"
+              />
+            </label>
+
+            <button
+              type="submit"
+              disabled={recoveryLoading}
+              className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <KeyRound className="w-4 h-4" />
+              {recoveryLoading ? 'Updating Password...' : 'Reset Password'}
+            </button>
+
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setRecoveryToken('');
+                  setRecoveryStep('request');
+                }}
+                className="text-xs font-semibold text-brand-navy/75 hover:text-brand-gold underline"
+              >
+                Request a new recovery code
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="pt-28 pb-20 px-6 min-h-screen luxury-gradient flex items-center justify-center">
+      <div className="w-full max-w-xl bg-white rounded-2xl border border-brand-navy/10 gold-shadow overflow-hidden">
+        <div className="p-8 pb-6 border-b border-brand-navy/10 flex items-center gap-4">
+          <LogoIcon className="w-14 h-14 rounded-xl p-1" />
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-gold mb-1">
+              B.H.G Education Consult
+            </p>
+            <h1 className="font-serif text-3xl font-bold text-brand-navy">Portal Access &amp; Sign In</h1>
+            <p className="text-xs text-brand-navy/65 mt-1.5">
+              Select your role below to sign in as a Student, Teacher, or Administrator.
+            </p>
+          </div>
+        </div>
+
+        {/* 3 Role Sections */}
+        <div className="grid grid-cols-3 border-b border-brand-navy/10 bg-brand-offwhite">
+          {(
+            [
+              { id: 'student', label: 'Students', icon: GraduationCap },
+              { id: 'teacher', label: 'Teachers', icon: BookOpen },
+              { id: 'admin', label: 'Administration', icon: ShieldCheck },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setSection(item.id);
+                setRecoveryRole(null);
+                setError('');
+                setNotice('');
+              }}
+              className={`py-3.5 px-2 flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                section === item.id
+                  ? 'border-brand-gold text-brand-navy bg-white'
+                  : 'border-transparent text-brand-navy/60 hover:text-brand-navy'
+              }`}
+            >
+              <item.icon className="w-3.5 h-3.5 text-brand-gold shrink-0" />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="p-8">
+          {notice && (
+            <div className="mb-5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm leading-relaxed">
+              {notice}
+            </div>
+          )}
+          {error && (
+            <div className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
+          )}
+
+          {/* STUDENT SECTION */}
+          {section === 'student' &&
+            (recoveryRole === 'student' ? (
+              renderRecoveryPanel('student')
+            ) : (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between border-b border-brand-navy/10 pb-3">
+                  <div>
+                    <h2 className="font-serif text-xl font-bold text-brand-navy">Student Portal</h2>
+                    <p className="text-xs text-brand-navy/60">
+                      Access your unlocked subjects, graded quizzes, notes, and certificates.
+                    </p>
+                  </div>
+                  <div className="inline-flex p-1 rounded-lg bg-brand-offwhite border border-brand-navy/10 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentMode('signin');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                        studentMode === 'signin' ? 'bg-brand-navy text-white' : 'text-brand-navy/70'
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentMode('register');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                        studentMode === 'register' ? 'bg-brand-navy text-white' : 'text-brand-navy/70'
+                      }`}
+                    >
+                      Register
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={handleStudentSubmit} className="space-y-4">
+                  {studentMode === 'register' && (
+                    <>
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">Student Full Name</span>
+                        <input
+                          required
+                          type="text"
+                          value={studentName}
+                          onChange={(e) => setStudentName(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                          placeholder="e.g. Ama Mensah"
+                        />
+                      </label>
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">Academic Level / Track</span>
+                        <select
+                          value={studentGrade}
+                          onChange={(e) => setStudentGrade(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white"
+                        >
+                          <option value="Upper Primary (Basic 4–6)">Upper Primary (Basic 4–6)</option>
+                          <option value="JHS 1">JHS 1</option>
+                          <option value="JHS 2">JHS 2</option>
+                          <option value="JHS 3 / BECE">JHS 3 / BECE</option>
+                          <option value="BECE Private Candidate">BECE Private Candidate</option>
+                          <option value="SHS 1–3 / WAEC (WASSCE)">SHS 1–3 / WAEC (WASSCE)</option>
+                        </select>
+                      </label>
+
+                      {resolveUserTrack(studentGrade) === 'SHS / WASSCE' && (
+                        <label className="block space-y-1.5">
+                          <span className="text-xs font-semibold text-brand-navy">SHS Programme (Core + Electives)</span>
+                          <select
+                            value={studentShsProgramme}
+                            onChange={(e) => setStudentShsProgramme(e.target.value as ShsProgramme)}
+                            className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white"
+                          >
+                            {SHS_PROGRAMMES.map((prog) => (
+                              <option key={prog} value={prog}>
+                                {prog}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </>
+                  )}
+
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-brand-navy">Student Email Address</span>
+                    <input
+                      required
+                      type="email"
+                      value={studentEmail}
+                      onChange={(e) => setStudentEmail(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                      placeholder="student@example.com"
+                    />
+                  </label>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="student-password-input" className="text-xs font-semibold text-brand-navy">
+                        {studentMode === 'register' ? 'Password (min 6 characters)' : 'Password'}
+                      </label>
+                      {studentMode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => openRecovery('student')}
+                          className="text-xs font-semibold text-brand-gold hover:text-brand-navy underline whitespace-nowrap"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="student-password-input"
+                      required
+                      minLength={studentMode === 'register' ? 6 : 1}
+                      type="password"
+                      value={studentPassword}
+                      onChange={(e) => setStudentPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                      placeholder={studentMode === 'register' ? 'Create password' : 'Enter your password'}
+                    />
+                  </div>
+
+                  <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/75 leading-relaxed">
+                    {studentMode === 'register'
+                      ? `Your portal opens strictly for your selected track (${resolveUserTrack(studentGrade)}), showing only Core & Elective subjects for that level.`
+                      : 'Courses unlock once B.H.G Administration confirms your monthly tuition package payment. Students access only subjects within their registered track.'}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    {loading
+                      ? 'Please wait...'
+                      : studentMode === 'signin'
+                        ? 'Sign In to Student Portal'
+                        : 'Create Student Account'}
+                  </button>
+                </form>
+              </div>
+            ))}
+
+          {/* TEACHER SECTION */}
+          {section === 'teacher' &&
+            (recoveryRole === 'instructor' ? (
+              renderRecoveryPanel('instructor')
+            ) : (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between border-b border-brand-navy/10 pb-3">
+                  <div>
+                    <h2 className="font-serif text-xl font-bold text-brand-navy">Teachers Portal</h2>
+                    <p className="text-xs text-brand-navy/60">
+                      Publish subject lessons, host live classes, and mark student assignments.
+                    </p>
+                  </div>
+                  <div className="inline-flex p-1 rounded-lg bg-brand-offwhite border border-brand-navy/10 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTeacherMode('signin');
+                        setError('');
+                        setNotice('');
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                        teacherMode === 'signin' ? 'bg-brand-navy text-white' : 'text-brand-navy/70'
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/become-a-teacher')}
+                      className="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors text-brand-navy hover:bg-brand-gold hover:text-white whitespace-nowrap"
+                    >
+                      Become a Teacher
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/75 leading-relaxed">
+                  New teachers must apply through{' '}
+                  <button
+                    type="button"
+                    onClick={() => navigate('/become-a-teacher')}
+                    className="font-semibold text-brand-navy underline hover:text-brand-gold"
+                  >
+                    Become a Teacher on BHG
+                  </button>{' '}
+                  with supporting documents. Only Verified teachers may access teaching tools.
+                </div>
+
+                <form onSubmit={handleTeacherSubmit} className="space-y-4">
+                  {teacherMode === 'register' && (
+                    <>
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">Teacher Full Name</span>
+                        <input
+                          required
+                          type="text"
+                          value={teacherName}
+                          onChange={(e) => setTeacherName(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                          placeholder="e.g. Mr. Daniel Owusu"
+                        />
+                      </label>
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-brand-navy">
+                            Assigned Teaching Subjects (Select 1, 2, 3, 4 or more)
+                          </span>
+                          <span className="text-xs font-semibold text-brand-gold tabular-nums">
+                            {selectedTeacherSubjects.length} selected
+                          </span>
+                        </div>
+                        <div className="max-h-60 overflow-y-auto rounded-lg border border-brand-navy/20 bg-brand-offwhite p-3 space-y-4">
+                          {groupedCatalogSubjects.length === 0 ? (
+                            <p className="text-xs text-brand-navy/60">Loading curriculum subjects...</p>
+                          ) : (
+                            groupedCatalogSubjects.map((lvlGroup) => (
+                              <div key={lvlGroup.level} className="space-y-2">
+                                <p className="text-[11px] font-bold uppercase tracking-wider text-brand-gold">
+                                  {lvlGroup.sectionHeading}
+                                </p>
+                                {lvlGroup.categories.map((cat) => (
+                                  <div key={cat.categoryLabel} className="space-y-1.5 pl-1">
+                                    <p className="text-[11px] font-semibold text-brand-navy/75">{cat.categoryLabel}</p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {cat.subjects.map((subj) => {
+                                        const sKey = makeTeacherSubjectKey(subj);
+                                        const checked = selectedTeacherSubjects.some(
+                                          (sel) => makeTeacherSubjectKey(sel) === sKey
+                                        );
+                                        return (
+                                          <button
+                                            key={sKey}
+                                            type="button"
+                                            onClick={() => toggleTeacherSubject(subj)}
+                                            className={`px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+                                              checked
+                                                ? 'bg-brand-navy border-brand-navy text-white'
+                                                : 'bg-white border-brand-navy/20 text-brand-navy hover:border-brand-gold'
+                                            }`}
+                                          >
+                                            {subj.subjectName}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-brand-navy">Faculty Email Address</span>
+                    <input
+                      required
+                      type="email"
+                      value={teacherEmail}
+                      onChange={(e) => setTeacherEmail(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                      placeholder="teacher@bhgeduconsult.com"
+                    />
+                  </label>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="teacher-password-input" className="text-xs font-semibold text-brand-navy">
+                        {teacherMode === 'register' ? 'Password (min 6 characters)' : 'Password'}
+                      </label>
+                      {teacherMode === 'signin' && (
+                        <button
+                          type="button"
+                          onClick={() => openRecovery('instructor')}
+                          className="text-xs font-semibold text-brand-gold hover:text-brand-navy underline whitespace-nowrap"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="teacher-password-input"
+                      required
+                      minLength={teacherMode === 'register' ? 6 : 1}
+                      type="password"
+                      value={teacherPassword}
+                      onChange={(e) => setTeacherPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                      placeholder={teacherMode === 'register' ? 'Create faculty password' : 'Enter faculty password'}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+                  >
+                    <BookOpen className="w-4 h-4" />
+                    {loading
+                      ? 'Please wait...'
+                      : teacherMode === 'signin'
+                        ? 'Sign In to Teachers Portal'
+                        : 'Create Teacher Account'}
+                  </button>
+                </form>
+              </div>
+            ))}
+
+          {/* ADMINISTRATION SECTION */}
+          {section === 'admin' && (
+            <form onSubmit={handleAdminSubmit} className="space-y-5">
+              <div className="border-b border-brand-navy/10 pb-3">
+                <h2 className="font-serif text-xl font-bold text-brand-navy">Administration Console</h2>
+                <p className="text-xs text-brand-navy/60">
+                  Manage student paid-subject access, admissions approvals, exam dates, and faculty oversight.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-gold/30 flex gap-3 items-start text-xs text-brand-navy/80">
+                <ShieldCheck className="w-4 h-4 text-brand-gold shrink-0 mt-0.5" />
+                <p>
+                  {needsFirstRunClaim
+                    ? 'First-run setup: choose an administrator passcode below to claim the B.H.G Administration Console.'
+                    : 'Enter the administrator passcode to grant or revoke student subject access, review admissions, and oversee the platform.'}
+                </p>
+              </div>
+
+              {needsFirstRunClaim && (
+                <>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-brand-navy">Administrator Name</span>
+                    <input
+                      required
+                      type="text"
+                      value={claimName}
+                      onChange={(e) => setClaimName(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                    />
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-brand-navy">Administrator Email</span>
+                    <input
+                      required
+                      type="email"
+                      value={claimEmail}
+                      onChange={(e) => setClaimEmail(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                    />
+                  </label>
+                </>
+              )}
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-brand-navy">
+                  {needsFirstRunClaim ? 'Create Administrator Passcode (min 6 chars)' : 'Administrator Passcode'}
+                </span>
+                <input
+                  required
+                  minLength={6}
+                  type="password"
+                  value={adminPasscode}
+                  onChange={(e) => setAdminPasscode(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                  placeholder="Enter administrator passcode"
+                />
+              </label>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors disabled:opacity-60"
+              >
+                {loading
+                  ? 'Verifying...'
+                  : needsFirstRunClaim
+                    ? 'Claim Administrator Access'
+                    : 'Unlock Administration Console'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+

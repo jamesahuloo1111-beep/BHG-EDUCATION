@@ -1,0 +1,455 @@
+export type UserRole = 'student' | 'instructor' | 'admin';
+
+export type LevelTrack = 'Upper Primary' | 'JHS / BECE' | 'SHS / WASSCE';
+
+export type CourseCategory = 'core' | 'elective';
+
+export type ShsProgramme = 'Science' | 'Business' | 'General Arts';
+
+export type LessonType = 'video_lesson' | 'reading' | 'quiz' | 'assignment';
+
+export interface QuizQuestion {
+  id: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface StudySlide {
+  title: string;
+  keyPoint: string;
+  workedExample?: string;
+}
+
+export interface Lesson {
+  id: string;
+  title: string;
+  type: LessonType;
+  durationMinutes: number;
+  summary: string;
+  contentMarkdown: string[];
+  keyFormulas?: string[];
+  slides?: StudySlide[];
+  quizQuestions?: QuizQuestion[];
+  assignmentPrompt?: string;
+  isFreePreview?: boolean;
+  isLocked?: boolean;
+  zoomLink?: string;
+  zoomMeetingId?: string;
+  zoomPasscode?: string;
+  zoomScheduledAt?: string;
+}
+
+export interface CourseModule {
+  id: string;
+  title: string;
+  description: string;
+  lessons: Lesson[];
+}
+
+export interface Course {
+  id: string;
+  title: string;
+  subtitle: string;
+  subject: string;
+  subjectName?: string;
+  level: LevelTrack;
+  class?: string;
+  category?: CourseCategory;
+  programme?: string;
+  shsProgramme?: ShsProgramme;
+  subjectSubcategory?: string;
+  instructorName: string;
+  instructorCredential: string;
+  durationWeeks: number;
+  coverKey: 'math' | 'science' | 'campus' | 'virtual' | 'english' | 'computing';
+  outcomes: string[];
+  modules: CourseModule[];
+  createdAt: string;
+}
+
+export interface PaymentAccessRecord {
+  courseId: string;
+  status: 'pending' | 'granted' | 'revoked';
+  paymentReference?: string;
+  amountGhs?: string;
+  requestedAt?: string;
+  grantedAt?: string;
+  grantedBy?: string;
+  note?: string;
+}
+
+export interface TeacherAssignedSubject {
+  subjectName: string;
+  level: LevelTrack;
+  category: string;
+  programme?: string;
+  businessOption?: string;
+  linkedCourseId: string;
+}
+
+export type TeacherVerificationStatus = 'Pending Verification' | 'Verified' | 'Rejected';
+
+export interface TeacherDocumentRef {
+  id: string;
+  originalName: string;
+  mimeType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  sizeBytes: number;
+  uploadedAt: string;
+  verified?: boolean;
+}
+
+export interface TeacherApplication {
+  id: string;
+  referenceCode: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  location: string;
+  gender?: string;
+  schoolOrInstitution: string;
+  educationalLevels: LevelTrack[];
+  subjectsTaught: TeacherAssignedSubject[];
+  yearsExperience: number;
+  experienceSummary: string;
+  qualifications: string;
+  documents: TeacherDocumentRef[];
+  status: TeacherVerificationStatus;
+  documentsVerified: boolean;
+  infoRequestedNote?: string;
+  applicantResponse?: string;
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  gradeLevel: string;
+  shsProgramme?: ShsProgramme;
+  subjectSpecialization?: string;
+  assignedSubjects?: TeacherAssignedSubject[];
+  teacherStatus?: TeacherVerificationStatus;
+  isSuspended?: boolean;
+  suspensionReason?: string;
+  teacherApplicationId?: string;
+  phone?: string;
+  schoolOrInstitution?: string;
+  qualifications?: string;
+  grantedCourseIds: string[];
+  subjectAccess: Record<string, PaymentAccessRecord>;
+  createdAt: string;
+}
+
+export interface QuizAttemptSummary {
+  score: number;
+  total: number;
+  percentage: number;
+  attempts: number;
+  lastAttemptAt: string;
+}
+
+export interface Enrollment {
+  id: string;
+  userId: string;
+  courseId: string;
+  enrolledAt: string;
+  completedLessonIds: string[];
+  quizScores: Record<string, QuizAttemptSummary>;
+  notesByLesson: Record<string, string>;
+  certificateId?: string;
+  completedAt?: string;
+}
+
+export interface AssignmentSubmission {
+  id: string;
+  userId: string;
+  userName: string;
+  courseId: string;
+  lessonId: string;
+  courseTitle: string;
+  lessonTitle: string;
+  submissionText: string;
+  submittedAt: string;
+  status: 'submitted' | 'graded';
+  grade?: number;
+  feedback?: string;
+  gradedAt?: string;
+}
+
+export interface LessonDiscussion {
+  id: string;
+  courseId: string;
+  lessonId: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  message: string;
+  createdAt: string;
+}
+
+export interface LiveSession {
+  id: string;
+  title: string;
+  subject: string;
+  level: LevelTrack;
+  instructorName: string;
+  scheduledDate: string;
+  scheduledTime: string;
+  durationMinutes: number;
+  status: 'live' | 'scheduled' | 'recorded';
+  description: string;
+  agenda: string[];
+  replaySummary?: string;
+}
+
+export interface LiveChatMessage {
+  id: string;
+  sessionId: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  kind: 'message' | 'question' | 'hand_raise';
+  text: string;
+  createdAt: string;
+}
+
+export type AdmissionType = 'bece' | 'home-tuition' | 'online-tuition';
+export type AdmissionStatus = 'pending_review' | 'approved' | 'tutor_assigned' | 'enrolled';
+
+export interface AdmissionRequest {
+  id: string;
+  referenceCode: string;
+  type: AdmissionType;
+  userId?: string;
+  applicantName: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  gender?: string;
+  gradeLevel?: string;
+  schoolName?: string;
+  location?: string;
+  teacherGenderPreference?: string;
+  subjectCount?: number;
+  subjects?: string[];
+  notes?: string;
+  status: AdmissionStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExamDate {
+  id: string;
+  title: string;
+  track: LevelTrack | 'All Tracks';
+  examDate: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PaymentMethod = 'MTN Mobile Money' | 'Telecel Cash' | 'AT Money' | 'Card / Bank Transfer';
+export type PaymentStatus = 'pending_verification' | 'verified' | 'rejected';
+
+export interface PaymentTransaction {
+  id: string;
+  transactionRef: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  packageId: string;
+  packageName: string;
+  priceGhs: number;
+  billingCycle: string;
+  paymentMethod: PaymentMethod;
+  payerPhone: string;
+  selectedElectives: string[];
+  courseIds: string[];
+  status: PaymentStatus;
+  adminNote?: string;
+  createdAt: string;
+  verifiedAt?: string;
+  verifiedBy?: string;
+}
+
+export type RoutineDay = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
+
+export type RoutineActivityType =
+  | 'LMS Lesson & Slides'
+  | 'LMS Graded Quiz'
+  | 'LMS Assignment'
+  | 'Live Whiteboard Class'
+  | 'LMS Past Paper Clinic';
+
+export interface RoutineSlot {
+  id: string;
+  day: RoutineDay;
+  timeSlot: string;
+  track: LevelTrack;
+  subject: string;
+  activityType: RoutineActivityType;
+  title: string;
+  lmsPath: string;
+  instructorName: string;
+  zoomLink?: string;
+  zoomMeetingId?: string;
+  zoomPasscode?: string;
+  zoomScheduledAt?: string;
+}
+
+export type ReminderLeadMinutes = 0 | 15 | 30 | 60;
+
+export type ReminderDeliveryStatus = 'scheduled' | 'delivered';
+
+export interface ScheduledZoomMeeting {
+  id: string;
+  zoomMeetingId: string;
+  zoomLink: string;
+  passcode: string;
+  courseId: string;
+  courseTitle: string;
+  subjectName: string;
+  level: LevelTrack;
+  className?: string;
+  category?: string;
+  programme?: string;
+  businessOption?: string;
+  topic: string;
+  date: string; // YYYY-MM-DD in Ghana GMT
+  time: string; // HH:mm in Ghana GMT
+  startTimeIso: string; // ISO UTC (= Ghana GMT)
+  durationMinutes: number;
+  reminderLeadMinutes: ReminderLeadMinutes;
+  remindAtIso: string;
+  reminderStatus: ReminderDeliveryStatus;
+  deliveredAt?: string;
+  reminderId?: string;
+  teacherNames: string[];
+  studentCount: number;
+  teacherCount: number;
+  recipientUserIds: string[];
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ZoomConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  mode: 'oauth' | 's2s' | 'unconfigured';
+  accountEmail?: string;
+  connectedBy?: string;
+  connectedAt?: string;
+  redirectUri: string;
+}
+
+export interface LessonReminder {
+  id: string;
+  scheduledMeetingId?: string;
+  routineSlotId?: string;
+  routineDay?: RoutineDay;
+  courseId: string;
+  matchedCourseIds?: string[];
+  courseTitle: string;
+  subject: string;
+  level: LevelTrack;
+  className?: string;
+  category?: string;
+  programme?: string;
+  businessOption?: string;
+  lessonId: string;
+  lessonTitle: string;
+  zoomLink: string;
+  zoomMeetingId: string;
+  zoomPasscode: string;
+  scheduledTime: string;
+  date?: string;
+  time?: string;
+  startTimeIso?: string;
+  durationMinutes?: number;
+  reminderLeadMinutes?: ReminderLeadMinutes;
+  remindAtIso?: string;
+  reminderStatus?: ReminderDeliveryStatus;
+  deliveredAt?: string;
+  recipientUserIds: string[];
+  recipientEmails: string[];
+  teacherNames: string[];
+  studentCount: number;
+  teacherCount: number;
+  studentReminderMessage: string;
+  teacherReminderMessage: string;
+  readByUserIds: string[];
+  createdBy: string;
+  createdAt: string;
+}
+
+export type AiQuestionKind = 'multiple_choice' | 'theory';
+export type AiQuestionFormat = 'multiple_choice' | 'theory' | 'mixed';
+
+export interface AiGeneratedQuestion {
+  id: string;
+  kind: AiQuestionKind;
+  prompt: string;
+  options?: string[];
+  correctIndex?: number;
+  modelAnswer: string;
+  explanation: string;
+  marks: number;
+}
+
+export interface AiQuestionSetResponse {
+  title: string;
+  subjectName: string;
+  level: LevelTrack;
+  questionType: AiQuestionFormat;
+  difficulty: string;
+  sourceSummary: string;
+  questions: AiGeneratedQuestion[];
+}
+
+export interface TeacherSubjectStudentsGroup {
+  subjectName: string;
+  level: LevelTrack;
+  courseId: string;
+  courseTitle: string;
+  studentCount: number;
+  students: Array<{
+    id: string;
+    name: string;
+    gradeLevel: string;
+  }>;
+}
+
+export interface TeacherDashboardData {
+  assignedSubjects: TeacherAssignedSubject[];
+  activeStudentsCount: number;
+  studentsBySubject: TeacherSubjectStudentsGroup[];
+  courses: Course[];
+  liveSessions: LiveSession[];
+  scheduledMeetings: ScheduledZoomMeeting[];
+  routineSlots: RoutineSlot[];
+  reminders: LessonReminder[];
+  pendingAssignmentsCount: number;
+}
+
+export interface PublicPasswordResetRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  email: string;
+  role: 'student' | 'instructor';
+  deliveryMode: 'email' | 'admin_assist';
+  status: 'email_sent' | 'awaiting_admin_code' | 'code_issued' | 'used' | 'expired';
+  expiresAt: string;
+  createdAt: string;
+  issuedByName?: string;
+}
