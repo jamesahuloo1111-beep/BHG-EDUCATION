@@ -1,12 +1,19 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Type } from '@google/genai';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  flushPendingDbWrites,
   getDb,
+  getStorageDiagnostics,
   hashPassword,
+  hydrateDbFromRemote,
+  isRemoteStorageConfigured,
+  resolveWritableDataDir,
   safeCompareStrings,
   sanitizeText,
   saveDb,
@@ -21,14 +28,8 @@ import {
 } from './src/server/db.ts';
 import { getGeminiClient } from './src/server/gemini.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './src/server/mailer.ts';
-import {
-  buildZoomOAuthAuthorizeUrl,
-  createZoomMeetingApi,
-  deleteZoomMeetingApi,
-  exchangeZoomOAuthCode,
-  getZoomConnectionStatus,
-  updateZoomMeetingApi,
-} from './src/server/zoom.ts';
+import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
+import { attachClassroomSignaling } from './src/server/signaling.ts';
 import {
   getCourseCategory,
   getElectivesForTrack,
@@ -51,6 +52,10 @@ import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
   AssignmentSubmission,
+  ClassroomAttendanceRecord,
+  ClassroomChatMessage,
+  ClassroomJoinMode,
+  ClassroomMaterial,
   Course,
   CourseCategory,
   Enrollment,
@@ -69,7 +74,6 @@ import type {
   RoutineActivityType,
   RoutineDay,
   RoutineSlot,
-  ScheduledZoomMeeting,
   ShsProgramme,
   TeacherApplication,
   TeacherAssignedSubject,
@@ -78,6 +82,7 @@ import type {
   TeacherSubjectStudentsGroup,
   TeacherVerificationStatus,
   UserRole,
+  VirtualClassroom,
 } from './src/types/lms.ts';
 
 dotenv.config();
@@ -177,6 +182,11 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+function paramStr(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return value[0] || '';
+  return value || '';
+}
+
 function getStudentTrackForSession(
   db: ReturnType<typeof getDb>,
   session: SessionPayload | null
@@ -226,19 +236,26 @@ function sanitizeCourseForViewer(course: Course, hasFullAccess: boolean, include
         }
         return {
           ...les,
-          zoomLink: hasFullAccess ? les.zoomLink : undefined,
-          zoomMeetingId: hasFullAccess ? les.zoomMeetingId : undefined,
-          zoomPasscode: hasFullAccess ? les.zoomPasscode : undefined,
-          zoomScheduledAt: hasFullAccess ? les.zoomScheduledAt : undefined,
+          classroomId: hasFullAccess ? les.classroomId : undefined,
+          classroomJoinPath: hasFullAccess ? les.classroomJoinPath : undefined,
+          classroomScheduledAt: hasFullAccess ? les.classroomScheduledAt : undefined,
           isLocked: false,
           quizQuestions: les.quizQuestions
-            ? les.quizQuestions.map((q) => ({
-                id: q.id,
-                prompt: q.prompt,
-                options: q.options,
-                correctIndex: includeAnswerKeys ? q.correctIndex : -1,
-                explanation: includeAnswerKeys ? q.explanation : '',
-              }))
+            ? les.quizQuestions.map((q) =>
+                includeAnswerKeys
+                  ? {
+                      id: q.id,
+                      prompt: q.prompt,
+                      options: q.options,
+                      correctIndex: q.correctIndex,
+                      explanation: q.explanation,
+                    }
+                  : {
+                      id: q.id,
+                      prompt: q.prompt,
+                      options: q.options,
+                    }
+              )
             : undefined,
         };
       }),
@@ -325,18 +342,93 @@ function getAllLessonIds(course: Course): string[] {
   return course.modules.flatMap((m) => m.lessons.map((l) => l.id));
 }
 
-async function createServer() {
-  const app = express();
-  const PORT = 3000;
+const isServerlessEnvironment =
+  process.env.VERCEL === '1' || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-  app.use('/api/admin/ai-zoom-voice', express.json({ limit: '8mb' }));
+export async function createApp(): Promise<express.Express> {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  const authRateMap = new Map<string, number[]>();
+  function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): boolean {
+    const now = Date.now();
+    const recent = (authRateMap.get(bucketKey) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      authRateMap.set(bucketKey, recent);
+      return false;
+    }
+    recent.push(now);
+    authRateMap.set(bucketKey, recent);
+    if (authRateMap.size > 2000) {
+      for (const [k, list] of authRateMap.entries()) {
+        if (list.every((ts) => now - ts >= windowMs)) {
+          authRateMap.delete(k);
+        }
+      }
+    }
+    return true;
+  }
+
+  function getClientIp(req: Request): string {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      return xff.split(',')[0].trim();
+    }
+    return req.ip || 'unknown';
+  }
+
+  app.use('/api/admin/ai-classroom-voice', express.json({ limit: '8mb' }));
+  app.use('/api/classrooms', express.json({ limit: '10mb' }));
   app.use('/api/teacher-applications', express.json({ limit: '16mb' }));
   app.use('/api/teacher/ai-generate-questions', express.json({ limit: '24mb' }));
   app.use(express.json({ limit: '1mb' }));
 
+  // Initial hydration on boot (non-destructive migration if remote KV is configured)
+  await hydrateDbFromRemote(true);
+
+  // Serverless-safe remote DB hydration & flush middleware for /api/*
+  app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (isRemoteStorageConfigured()) {
+        const isSignalRelay = /^\/classrooms\/[^/]+\/signal\//.test(req.path);
+        const isMutation =
+          !isSignalRelay &&
+          (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE');
+        // Force fresh read before mutations so concurrent Vercel lambdas never overwrite newer cloud data
+        await hydrateDbFromRemote(isMutation);
+
+        if (isMutation) {
+          const origJson = res.json.bind(res);
+          res.json = ((body: unknown) => {
+            flushPendingDbWrites()
+              .catch(() => {})
+              .finally(() => {
+                origJson(body);
+              });
+            return res;
+          }) as Response['json'];
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // --- Health ---
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, platform: 'B.H.G Education Consult LMS' });
+    const storage = getStorageDiagnostics();
+    res.json({
+      ok: true,
+      platform: 'B.H.G Education Consult LMS',
+      storage: {
+        backend: storage.backend,
+        durable: storage.durable,
+        integrityOk: storage.integrityOk,
+        backupCount: storage.backupCount,
+        lastSavedAt: storage.lastSavedAt,
+      },
+    });
   });
 
   // --- Auth & Admin Setup ---
@@ -443,6 +535,10 @@ async function createServer() {
   });
 
   app.post('/api/auth/register', (req, res) => {
+    if (!checkRateLimit(`register:${getClientIp(req)}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many registration attempts. Please wait a few minutes and try again.' });
+      return;
+    }
     const name = sanitizeText(req.body?.name, 80);
     const email = sanitizeText(req.body?.email, 120).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -545,6 +641,11 @@ async function createServer() {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const expectedRole = sanitizeText(req.body?.expectedRole, 20);
 
+    if (!checkRateLimit(`login:${getClientIp(req)}:${email}`, 20, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+
     if (!isValidEmail(email) || !password) {
       res.status(400).json({ error: 'Valid email and password are required.' });
       return;
@@ -572,6 +673,10 @@ async function createServer() {
   });
 
   app.post('/api/auth/claim-admin', (req, res) => {
+    if (!checkRateLimit(`claim-admin:${getClientIp(req)}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many setup attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
     const db = getDb();
     const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
     if (envPasscode.length > 0) {
@@ -616,6 +721,10 @@ async function createServer() {
   });
 
   app.post('/api/auth/admin-login', (req, res) => {
+    if (!checkRateLimit(`admin-login:${getClientIp(req)}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many administrator sign-in attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
     if (!passcode) {
       res.status(400).json({ error: 'Administrator passcode is required.' });
@@ -664,13 +773,19 @@ async function createServer() {
   }
 
   function resolveAppBaseUrl(req: Request): string {
-    const envUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
-    if (envUrl && /^https?:\/\//i.test(envUrl)) {
+    const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
       return envUrl;
     }
     const protoHeader = req.headers['x-forwarded-proto'];
     const proto = typeof protoHeader === 'string' ? protoHeader.split(',')[0].trim() : req.protocol || 'https';
-    const host = req.get('host') || 'localhost:3000';
+    const hostHeader = req.headers['x-forwarded-host'];
+    const host =
+      (typeof hostHeader === 'string' ? hostHeader.split(',')[0].trim() : '') ||
+      req.get('host') ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+      process.env.VERCEL_URL?.trim() ||
+      'localhost:3000';
     return `${proto}://${host}`;
   }
 
@@ -806,6 +921,11 @@ async function createServer() {
     const code = sanitizeText(req.body?.code, 16).replace(/\s+/g, '');
     const token = sanitizeText(req.body?.token, 160);
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!checkRateLimit(`reset-pw:${getClientIp(req)}:${email || 'unknown'}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many password reset attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
 
     if (!isValidEmail(email)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -1200,7 +1320,7 @@ async function createServer() {
   });
 
   app.post('/api/enrollments/:courseId/complete-lesson', requireAuth, (req: AuthenticatedRequest, res) => {
-    const courseId = req.params.courseId;
+    const courseId = paramStr(req.params.courseId);
     const lessonId = sanitizeText(req.body?.lessonId, 80);
     const db = getDb();
     const course = db.courses.find((c) => c.id === courseId);
@@ -1249,7 +1369,7 @@ async function createServer() {
   });
 
   app.put('/api/enrollments/:courseId/notes', requireAuth, (req: AuthenticatedRequest, res) => {
-    const courseId = req.params.courseId;
+    const courseId = paramStr(req.params.courseId);
     const lessonId = sanitizeText(req.body?.lessonId, 80);
     const note = sanitizeText(req.body?.note, 4000);
     const db = getDb();
@@ -1270,7 +1390,8 @@ async function createServer() {
   });
 
   app.post('/api/courses/:courseId/lessons/:lessonId/quiz', requireAuth, (req: AuthenticatedRequest, res) => {
-    const { courseId, lessonId } = req.params;
+    const courseId = paramStr(req.params.courseId);
+    const lessonId = paramStr(req.params.lessonId);
     const answers = req.body?.answers;
     if (!answers || typeof answers !== 'object') {
       res.status(400).json({ error: 'Quiz answers are required.' });
@@ -1394,7 +1515,8 @@ async function createServer() {
   });
 
   app.post('/api/courses/:courseId/lessons/:lessonId/assignment', requireAuth, (req: AuthenticatedRequest, res) => {
-    const { courseId, lessonId } = req.params;
+    const courseId = paramStr(req.params.courseId);
+    const lessonId = paramStr(req.params.lessonId);
     const submissionText = sanitizeText(req.body?.submissionText, 6000);
     if (submissionText.length < 10) {
       res.status(400).json({ error: 'Please write a complete response (at least 10 characters).' });
@@ -1530,10 +1652,37 @@ async function createServer() {
       return;
     }
     const db = getDb();
+    const course = db.courses.find((c) => c.id === req.params.courseId);
+    if (!course) {
+      res.status(404).json({ error: 'Course not found.' });
+      return;
+    }
+    const lesson = course.modules.flatMap((m) => m.lessons).find((l) => l.id === req.params.lessonId);
+    if (!lesson) {
+      res.status(404).json({ error: 'Lesson not found.' });
+      return;
+    }
+    if (req.authUser!.role === 'student') {
+      const studentTrack = getStudentTrackForSession(db, req.authUser!);
+      if (studentTrack && course.level !== studentTrack) {
+        res.status(403).json({
+          error: `Track restricted: You can only post discussions in your ${studentTrack} track.`,
+        });
+        return;
+      }
+      if (!lesson.isFreePreview && !hasCourseAccess(db, req.authUser!, course.id)) {
+        res.status(403).json({
+          error: 'Subject access required before posting discussions in locked lessons.',
+        });
+        return;
+      }
+    }
+    const courseId = paramStr(req.params.courseId);
+    const lessonId = paramStr(req.params.lessonId);
     const entry: LessonDiscussion = {
       id: `disc_${crypto.randomUUID()}`,
-      courseId: req.params.courseId,
-      lessonId: req.params.lessonId,
+      courseId,
+      lessonId,
       userId: req.authUser!.userId,
       userName: req.authUser!.name,
       userRole: req.authUser!.role,
@@ -1663,9 +1812,25 @@ async function createServer() {
     }
 
     const db = getDb();
+    const session = db.liveSessions.find((s) => s.id === req.params.sessionId);
+    if (!session) {
+      res.status(404).json({ error: 'Live session not found.' });
+      return;
+    }
+    if (req.authUser!.role === 'student') {
+      const studentTrack = getStudentTrackForSession(db, req.authUser!);
+      if (studentTrack && session.level !== studentTrack) {
+        res.status(403).json({
+          error: `Track restricted: This live session is for ${session.level}.`,
+        });
+        return;
+      }
+    }
+
+    const sessionId = paramStr(req.params.sessionId);
     const msg: LiveChatMessage = {
       id: `lmsg_${crypto.randomUUID()}`,
-      sessionId: req.params.sessionId,
+      sessionId,
       userId: req.authUser!.userId,
       userName: req.authUser!.name,
       userRole: req.authUser!.role,
@@ -1768,7 +1933,12 @@ async function createServer() {
       if (studentAllowed) {
         return slot;
       }
-      const { zoomLink: _zl, zoomMeetingId: _zm, zoomPasscode: _zp, zoomScheduledAt: _zs, ...publicSlot } = slot;
+      const {
+        classroomId: _cid,
+        classroomJoinPath: _cjp,
+        classroomScheduledAt: _csa,
+        ...publicSlot
+      } = slot;
       return publicSlot;
     });
 
@@ -1924,12 +2094,12 @@ async function createServer() {
     res.json({ admissions: list });
   });
 
-  app.get('/api/admissions', requireVerifiedStaff, (_req, res) => {
+  app.get('/api/admissions', requireAdmin, (_req, res) => {
     const db = getDb();
     res.json({ admissions: db.admissions });
   });
 
-  app.patch('/api/admissions/:admissionId', requireVerifiedStaff, (req, res) => {
+  app.patch('/api/admissions/:admissionId', requireAdmin, (req, res) => {
     const statusRaw = sanitizeText(req.body?.status, 30);
     const validStatuses: AdmissionStatus[] = ['pending_review', 'approved', 'tutor_assigned', 'enrolled'];
     if (!validStatuses.includes(statusRaw as AdmissionStatus)) {
@@ -1965,7 +2135,7 @@ async function createServer() {
     res.json({ examDates: list });
   });
 
-  app.post('/api/exam-dates', requireVerifiedStaff, (req, res) => {
+  app.post('/api/exam-dates', requireAdmin, (req, res) => {
     const title = sanitizeText(req.body?.title, 120);
     const trackRaw = sanitizeText(req.body?.track, 40);
     const track: ExamDate['track'] =
@@ -1998,7 +2168,7 @@ async function createServer() {
     res.status(201).json({ examDate: entry });
   });
 
-  app.patch('/api/exam-dates/:examId', requireVerifiedStaff, (req, res) => {
+  app.patch('/api/exam-dates/:examId', requireAdmin, (req, res) => {
     const db = getDb();
     const entry = db.examDates.find((e) => e.id === req.params.examId);
     if (!entry) {
@@ -2037,7 +2207,7 @@ async function createServer() {
     res.json({ examDate: entry });
   });
 
-  app.delete('/api/exam-dates/:examId', requireVerifiedStaff, (req, res) => {
+  app.delete('/api/exam-dates/:examId', requireAdmin, (req, res) => {
     const db = getDb();
     const before = db.examDates.length;
     db.examDates = db.examDates.filter((e) => e.id !== req.params.examId);
@@ -2224,8 +2394,10 @@ async function createServer() {
       return;
     }
 
-    const requestedCourseIds = Array.isArray(req.body?.courseIds)
-      ? req.body.courseIds.map((c: unknown) => sanitizeText(c, 80)).filter(Boolean)
+    const requestedCourseIds: string[] = Array.isArray(req.body?.courseIds)
+      ? Array.from(
+          new Set(req.body.courseIds.map((c: unknown) => sanitizeText(c, 80)).filter(Boolean))
+        )
       : [];
     const courseById = new Map(db.courses.map((c) => [c.id, c]));
 
@@ -2239,10 +2411,25 @@ async function createServer() {
       }
     }
 
-    let courseIds = requestedCourseIds.filter((id: string) => {
-      const target = courseById.get(id);
-      return Boolean(target && target.level === studentTrack);
-    });
+    const requestedTargets = requestedCourseIds
+      .map((id) => courseById.get(id))
+      .filter((c): c is Course => Boolean(c && c.level === studentTrack));
+
+    if (pkg.electivesCount < 5) {
+      const selectedLower = new Set(selectedElectives.map((s) => s.toLowerCase()));
+      const requestedElectives = requestedTargets.filter((c) => getCourseCategory(c) === 'elective');
+      const disallowedElective = requestedElectives.find(
+        (c) => !selectedLower.has(c.subject.toLowerCase())
+      );
+      if (disallowedElective || requestedElectives.length > pkg.electivesCount) {
+        res.status(400).json({
+          error: `Selected elective courses exceed your ${pkg.name} package allowance (${pkg.electivesCount} elective${pkg.electivesCount === 1 ? '' : 's'}).`,
+        });
+        return;
+      }
+    }
+
+    let courseIds = requestedTargets.map((c) => c.id);
     if (courseIds.length === 0) {
       const trackCourses = db.courses.filter((c) => c.level === studentTrack);
       const coreTrackCourses = trackCourses.filter((c) => getCourseCategory(c) === 'core');
@@ -2424,1466 +2611,19 @@ async function createServer() {
     res.json({ payment });
   });
 
-  // --- AI Zoom Link Generator & Teacher/Student Reminder Dispatch ---
-  type AiZoomUpdatedEntry = {
-    routineSlotId?: string;
-    routineDay?: RoutineDay;
-    courseId: string;
-    courseTitle: string;
-    subject: string;
-    level: LevelTrack;
-    lessonId: string;
-    lessonTitle: string;
-    zoomLink: string;
-    zoomMeetingId: string;
-    zoomPasscode: string;
-    zoomScheduledAt: string;
-  };
-
-  type AiZoomExecutionResult =
-    | {
-        ok: true;
-        status: 201;
-        data: {
-          summary: string;
-          updatedLessons: AiZoomUpdatedEntry[];
-          updatedRoutineSlots: RoutineSlot[];
-          reminders: LessonReminder[];
-          recipientsNotified: number;
-        };
-      }
-    | { ok: false; status: number; error: string };
-
-  function matchTeachersForSubjectAndCourse(
-    users: ReturnType<typeof getDb>['users'],
-    subjectLabel: string,
-    instructorNames: string[]
-  ) {
-    const subjLower = subjectLabel.toLowerCase();
-    const subjWords = subjLower
-      .split(/[^a-z]+/)
-      .filter((w) => w.length >= 4 && !['core', 'elective', 'studies', 'electives', 'track', 'subjects', 'programme'].includes(w));
-    const lowerInstructors = new Set(instructorNames.map((n) => n.toLowerCase()));
-
-    return users.filter((u) => {
-      if (u.role !== 'instructor') return false;
-      if ((u.teacherStatus || 'Pending Verification') !== 'Verified' || u.isSuspended) return false;
-      if (lowerInstructors.has(u.name.toLowerCase())) return true;
-      if (Array.isArray(u.assignedSubjects) && u.assignedSubjects.length > 0) {
-        const assignedMatch = u.assignedSubjects.some((asg) => {
-          const asgLower = asg.subjectName.toLowerCase();
-          return asgLower === subjLower || subjLower.includes(asgLower) || asgLower.includes(subjLower);
-        });
-        if (assignedMatch) return true;
-      }
-      const spec = (u.subjectSpecialization || '').toLowerCase();
-      if (!spec) return false;
-      if (spec === 'general studies') return true;
-      if (subjLower.includes(spec) || spec.includes(subjLower)) return true;
-      return subjWords.some((w) => spec.includes(w));
-    });
-  }
-
-  async function executeAiZoomCommand(
-    command: string,
-    filterCourseId: string,
-    adminName: string
-  ): Promise<AiZoomExecutionResult> {
-    if (command.length < 3) {
-      return {
-        ok: false,
-        status: 400,
-        error: 'Please enter or speak a clear instruction for the AI assistant (at least 3 characters).',
-      };
-    }
-
-    const db = getDb();
-    const scopedCourses = filterCourseId
-      ? db.courses.filter((c) => c.id === filterCourseId)
-      : db.courses;
-
-    if (scopedCourses.length === 0) {
-      return { ok: false, status: 404, error: 'Selected course was not found in the LMS catalog.' };
-    }
-
-    const ghanaWeekday = new Intl.DateTimeFormat('en-US', {
-      weekday: 'long',
-      timeZone: 'Africa/Accra',
-    }).format(new Date());
-
-    const timetableIndex = db.routineSlots.map((slot) => ({
-      routineSlotId: slot.id,
-      day: slot.day,
-      timeSlot: slot.timeSlot,
-      track: slot.track,
-      subject: slot.subject,
-      activityType: slot.activityType,
-      title: slot.title,
-      instructorName: slot.instructorName,
-    }));
-
-    const catalogIndex = scopedCourses.map((c) => ({
-      courseId: c.id,
-      title: c.title,
-      subject: c.subject,
-      level: c.level,
-      category: getCourseCategory(c),
-      shsProgramme: c.shsProgramme || null,
-      instructorName: c.instructorName,
-      lessons: c.modules.flatMap((m) =>
-        m.lessons.map((l) => ({
-          lessonId: l.id,
-          title: l.title,
-          type: l.type,
-          moduleTitle: m.title,
-        }))
-      ),
-    }));
-
-    try {
-      const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
-          `Current day in Ghana (Africa/Accra): ${ghanaWeekday}`,
-          `Administrator command: "${command}"`,
-          `Weekly Academic & LMS Timetable slots (use exact routineSlotId values when scheduling by day or timetable):`,
-          JSON.stringify(timetableIndex),
-          `Available LMS courses and lessons (use ONLY exact courseId and lessonId values from this JSON list):`,
-          JSON.stringify(catalogIndex),
-        ].join('\n\n'),
-        config: {
-          systemInstruction:
-            'You are the B.H.G Education Consult LMS Scheduling & Academic Operations AI. ' +
-            'You have access to BOTH the portal Weekly Academic & LMS Timetable (`timetableIndex`) AND the Course & Lesson Catalog (`catalogIndex`). ' +
-            'RULE 1 (Timetable / Day Commands): When the administrator mentions a day of the week (Monday through Saturday), "today", "timetable", or "schedule", populate `timetableTargets` with EVERY matching slot from `timetableIndex` (matching the requested day and optional track/subject filter). For each timetable slot, include the matching `courseId` values from `catalogIndex` and use the timetable slot time (e.g. "Tuesday · 16:30 – 17:45 GMT"). ' +
-            'RULE 2 (Specific Course / Lesson Commands): When the administrator targets specific subjects or lessons without a timetable day (or in addition to timetable slots), populate `targets` with exact `(courseId, lessonId)` pairs. ' +
-            'RULE 3 (Reminder Copy): Write clear, respectful reminder copy separately for Students and Teachers mentioning the day/time, subject, and Zoom attendance expectations. Only set `customZoomUrl` if the administrator explicitly provided an https zoom.us URL.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: { type: Type.STRING },
-              scheduledTime: { type: Type.STRING },
-              customZoomUrl: { type: Type.STRING },
-              timetableTargets: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    routineSlotId: { type: Type.STRING },
-                    courseIds: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    scheduledTime: { type: Type.STRING },
-                    studentReminderMessage: { type: Type.STRING },
-                    teacherReminderMessage: { type: Type.STRING },
-                  },
-                  required: ['routineSlotId', 'studentReminderMessage', 'teacherReminderMessage'],
-                },
-              },
-              targets: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    courseId: { type: Type.STRING },
-                    lessonId: { type: Type.STRING },
-                    scheduledTime: { type: Type.STRING },
-                    studentReminderMessage: { type: Type.STRING },
-                    teacherReminderMessage: { type: Type.STRING },
-                  },
-                  required: ['courseId', 'lessonId', 'studentReminderMessage', 'teacherReminderMessage'],
-                },
-              },
-            },
-            required: ['summary'],
-          },
-        },
-      });
-
-      const rawText = response.text || '{}';
-      const parsed = JSON.parse(rawText) as {
-        summary?: string;
-        scheduledTime?: string;
-        customZoomUrl?: string;
-        timetableTargets?: Array<{
-          routineSlotId: string;
-          courseIds?: string[];
-          scheduledTime?: string;
-          studentReminderMessage: string;
-          teacherReminderMessage: string;
-        }>;
-        targets?: Array<{
-          courseId: string;
-          lessonId: string;
-          scheduledTime?: string;
-          studentReminderMessage: string;
-          teacherReminderMessage: string;
-        }>;
-      };
-
-      const timetableTargets = Array.isArray(parsed.timetableTargets) ? parsed.timetableTargets : [];
-      const targets = Array.isArray(parsed.targets) ? parsed.targets : [];
-
-      if (timetableTargets.length === 0 && targets.length === 0) {
-        return {
-          ok: false,
-          status: 400,
-          error:
-            parsed.summary ||
-            'No matching timetable day or course lessons matched that command. Try mentioning a weekday (Monday–Saturday), "today\'s timetable", or a subject name.',
-        };
-      }
-
-      const zoomStatus = getZoomConnectionStatus(db);
-      if (!zoomStatus.connected) {
-        return {
-          ok: false,
-          status: 400,
-          error: zoomStatus.configured
-            ? 'Zoom account is not connected yet. Click "Connect Zoom Account" in Schedule & Reminders to generate real Zoom meetings.'
-            : 'Zoom API credentials (ZOOM_CLIENT_ID and ZOOM_CLIENT_SECRET) are required in Settings > Secrets to generate real Zoom meetings.',
-        };
-      }
-
-      const ghanaDefaultDate = getNextDateForGhanaWeekday().date;
-      const nowIso = new Date().toISOString();
-
-      const updatedLessons: AiZoomUpdatedEntry[] = [];
-      const updatedRoutineSlots: RoutineSlot[] = [];
-      const createdReminders: LessonReminder[] = [];
-      const notifiedUserIdsSet = new Set<string>();
-      const seenSlots = new Set<string>();
-      const seenPairs = new Set<string>();
-
-      // 1. Process Weekly Timetable Targets (Action 1 + Action 2 per day slot)
-      for (const tItem of timetableTargets.slice(0, 30)) {
-        if (seenSlots.has(tItem.routineSlotId)) continue;
-        const slot = db.routineSlots.find((s) => s.id === tItem.routineSlotId);
-        if (!slot) continue;
-        seenSlots.add(slot.id);
-
-        const dateTime = getNextDateForGhanaWeekday(slot.day);
-        const timeMatch = slot.timeSlot.match(/(\d{2}:\d{2})/);
-        const startTimeStr = timeMatch ? timeMatch[1] : dateTime.time;
-        const startDt = parseGhanaDateTime(dateTime.date, startTimeStr) || new Date();
-        const startTimeIso = startDt.toISOString();
-        const scheduledTime = sanitizeText(tItem.scheduledTime, 120) || `${slot.day} · ${slot.timeSlot}`;
-
-        const createdZoom = await createZoomMeetingApi(db, {
-          topic: `${slot.subject}: ${slot.title}`,
-          date: dateTime.date,
-          time: startTimeStr,
-          durationMinutes: 60,
-          agenda: `${slot.track} · ${slot.subject} — ${slot.title}`,
-        });
-        const zoomLink = createdZoom.zoomLink;
-        const zoomMeetingId = createdZoom.zoomMeetingId;
-        const zoomPasscode = createdZoom.passcode;
-
-        slot.zoomLink = zoomLink;
-        slot.zoomMeetingId = zoomMeetingId;
-        slot.zoomPasscode = zoomPasscode;
-        slot.zoomScheduledAt = scheduledTime;
-        updatedRoutineSlots.push(slot);
-
-        const aiCourseList = Array.isArray(tItem.courseIds)
-          ? tItem.courseIds
-              .map((cid) => db.courses.find((c) => c.id === cid))
-              .filter((c): c is Course => Boolean(c && c.level === slot.track))
-          : [];
-        const matchedCourses =
-          aiCourseList.length > 0 ? aiCourseList : findCoursesForRoutineSlot(db.courses, slot);
-
-        const primaryCourse = matchedCourses[0];
-        const primaryLesson = primaryCourse?.modules[0]?.lessons[0];
-
-        // Attach Zoom details to the corresponding lesson(s) for each matching course
-        for (const mc of matchedCourses) {
-          const targetLesson = mc.modules[0]?.lessons[0];
-          if (targetLesson) {
-            targetLesson.zoomLink = zoomLink;
-            targetLesson.zoomMeetingId = zoomMeetingId;
-            targetLesson.zoomPasscode = zoomPasscode;
-            targetLesson.zoomScheduledAt = scheduledTime;
-            seenPairs.add(`${mc.id}::${targetLesson.id}`);
-          }
-        }
-
-        const matchedCourseIds = matchedCourses.map((c) => c.id);
-        const instructorNames = [
-          slot.instructorName,
-          ...matchedCourses.map((c) => c.instructorName),
-        ].filter(Boolean);
-
-        const matchedTeachers = matchTeachersForSubjectAndCourse(
-          db.users,
-          `${slot.subject} ${matchedCourses.map((c) => c.subject).join(' ')}`,
-          instructorNames
-        );
-
-        const matchedStudents = db.users.filter((u) => {
-          if (u.role !== 'student') return false;
-          if (resolveUserTrack(u.gradeLevel) !== slot.track) return false;
-          const granted = Array.isArray(u.grantedCourseIds) ? u.grantedCourseIds : [];
-          const hasMatchingCourseGrant = matchedCourseIds.some((cid) => granted.includes(cid));
-          const hasMatchingEnrollment = db.enrollments.some(
-            (e) => e.userId === u.id && matchedCourseIds.includes(e.courseId)
-          );
-          return hasMatchingCourseGrant || hasMatchingEnrollment;
-        });
-
-        const recipientUserIds = Array.from(
-          new Set([...matchedTeachers.map((t) => t.id), ...matchedStudents.map((s) => s.id)])
-        );
-        const recipientEmails = Array.from(
-          new Set([...matchedTeachers.map((t) => t.email), ...matchedStudents.map((s) => s.email)])
-        );
-        const teacherNames = Array.from(
-          new Set([...instructorNames, ...matchedTeachers.map((t) => t.name)].filter(Boolean))
-        );
-
-        recipientUserIds.forEach((uid) => notifiedUserIdsSet.add(uid));
-
-        const meetingRecordId = `zmtg_${crypto.randomUUID()}`;
-        const reminderId = `rem_${crypto.randomUUID()}`;
-
-        const studentMsg =
-          sanitizeText(tItem.studentReminderMessage, 500) ||
-          `Timetable Reminder (${slot.day}, ${slot.timeSlot}): Your ${slot.track} class in ${slot.subject} — "${slot.title}" — is scheduled on Zoom. Join using the credentials below.`;
-        const teacherMsg =
-          sanitizeText(tItem.teacherReminderMessage, 500) ||
-          `Faculty Timetable Reminder (${slot.day}, ${slot.timeSlot}): Please host ${slot.track} ${slot.subject} ("${slot.title}") using this scheduled Zoom room.`;
-
-        const scheduledMeeting: ScheduledZoomMeeting = {
-          id: meetingRecordId,
-          zoomMeetingId,
-          zoomLink,
-          passcode: zoomPasscode,
-          courseId: primaryCourse?.id || `track-${slot.track}`,
-          courseTitle: primaryCourse?.title || `${slot.track} — ${slot.subject}`,
-          subjectName: slot.subject,
-          level: slot.track,
-          topic: slot.title,
-          date: dateTime.date,
-          time: startTimeStr,
-          startTimeIso,
-          durationMinutes: 60,
-          reminderLeadMinutes: 0,
-          remindAtIso: nowIso,
-          reminderStatus: 'delivered',
-          deliveredAt: nowIso,
-          reminderId,
-          teacherNames,
-          studentCount: matchedStudents.length,
-          teacherCount: matchedTeachers.length,
-          recipientUserIds,
-          createdByUserId: 'admin-root',
-          createdByName: adminName,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        db.scheduledMeetings.push(scheduledMeeting);
-
-        const reminder: LessonReminder = {
-          id: reminderId,
-          scheduledMeetingId: meetingRecordId,
-          routineSlotId: slot.id,
-          routineDay: slot.day,
-          courseId: scheduledMeeting.courseId,
-          matchedCourseIds,
-          courseTitle: scheduledMeeting.courseTitle,
-          subject: slot.subject,
-          level: slot.track,
-          lessonId: primaryLesson?.id || slot.id,
-          lessonTitle: slot.title,
-          zoomLink,
-          zoomMeetingId,
-          zoomPasscode,
-          scheduledTime,
-          date: dateTime.date,
-          time: startTimeStr,
-          startTimeIso,
-          durationMinutes: 60,
-          reminderLeadMinutes: 0,
-          remindAtIso: nowIso,
-          reminderStatus: 'delivered',
-          deliveredAt: nowIso,
-          recipientUserIds,
-          recipientEmails,
-          teacherNames,
-          studentCount: matchedStudents.length,
-          teacherCount: matchedTeachers.length,
-          studentReminderMessage: studentMsg,
-          teacherReminderMessage: teacherMsg,
-          readByUserIds: [],
-          createdBy: adminName,
-          createdAt: nowIso,
-        };
-
-        db.reminders.unshift(reminder);
-        createdReminders.push(reminder);
-        updatedLessons.push({
-          routineSlotId: slot.id,
-          routineDay: slot.day,
-          courseId: reminder.courseId,
-          courseTitle: reminder.courseTitle,
-          subject: slot.subject,
-          level: slot.track,
-          lessonId: reminder.lessonId,
-          lessonTitle: slot.title,
-          zoomLink,
-          zoomMeetingId,
-          zoomPasscode,
-          zoomScheduledAt: scheduledTime,
-        });
-      }
-
-      // 2. Process Direct Course/Lesson Targets (when specified individually or in addition to timetable)
-      for (const item of targets.slice(0, 60)) {
-        const pairKey = `${item.courseId}::${item.lessonId}`;
-        if (seenPairs.has(pairKey)) continue;
-        seenPairs.add(pairKey);
-
-        const course = db.courses.find((c) => c.id === item.courseId);
-        if (!course) continue;
-
-        let matchedLesson: Lesson | undefined;
-        for (const mod of course.modules) {
-          const found = mod.lessons.find((l) => l.id === item.lessonId);
-          if (found) {
-            matchedLesson = found;
-            break;
-          }
-        }
-        if (!matchedLesson) continue;
-
-        const startDt = parseGhanaDateTime(ghanaDefaultDate, '16:30') || new Date();
-        const startTimeIso = startDt.toISOString();
-        const scheduledTime = sanitizeText(item.scheduledTime, 120) || formatGhanaDateTimeLabel(startTimeIso, 60);
-
-        const createdZoom = await createZoomMeetingApi(db, {
-          topic: `${course.subject}: ${matchedLesson.title}`,
-          date: ghanaDefaultDate,
-          time: '16:30',
-          durationMinutes: 60,
-          agenda: `${course.title} (${course.level}) — ${matchedLesson.title}`,
-        });
-        const zoomLink = createdZoom.zoomLink;
-        const zoomMeetingId = createdZoom.zoomMeetingId;
-        const zoomPasscode = createdZoom.passcode;
-
-        matchedLesson.zoomLink = zoomLink;
-        matchedLesson.zoomMeetingId = zoomMeetingId;
-        matchedLesson.zoomPasscode = zoomPasscode;
-        matchedLesson.zoomScheduledAt = scheduledTime;
-
-        const matchedTeachers = matchTeachersForSubjectAndCourse(
-          db.users,
-          course.subject,
-          [course.instructorName]
-        );
-
-        const matchedStudents = db.users.filter((u) => {
-          if (u.role !== 'student') return false;
-          const hasGrant = Array.isArray(u.grantedCourseIds) && u.grantedCourseIds.includes(course.id);
-          const hasEnr = db.enrollments.some((e) => e.userId === u.id && e.courseId === course.id);
-          return hasGrant || hasEnr;
-        });
-
-        const recipientUserIds = Array.from(
-          new Set([...matchedTeachers.map((t) => t.id), ...matchedStudents.map((s) => s.id)])
-        );
-        const recipientEmails = Array.from(
-          new Set([...matchedTeachers.map((t) => t.email), ...matchedStudents.map((s) => s.email)])
-        );
-        const teacherNames = Array.from(
-          new Set([course.instructorName, ...matchedTeachers.map((t) => t.name)].filter(Boolean))
-        );
-
-        recipientUserIds.forEach((uid) => notifiedUserIdsSet.add(uid));
-
-        const studentMsg =
-          sanitizeText(item.studentReminderMessage, 500) ||
-          `Reminder: Your ${course.subject} (${course.level}) Zoom class for "${matchedLesson.title}" is scheduled for ${scheduledTime}. Join via your course player or Student Portal.`;
-        const teacherMsg =
-          sanitizeText(item.teacherReminderMessage, 500) ||
-          `Faculty Reminder: Please host "${matchedLesson.title}" (${course.subject} · ${course.level}) at ${scheduledTime} using the attached Zoom room credentials.`;
-
-        const reminder: LessonReminder = {
-          id: `rem_${crypto.randomUUID()}`,
-          courseId: course.id,
-          matchedCourseIds: [course.id],
-          courseTitle: course.title,
-          subject: course.subject,
-          level: course.level,
-          lessonId: matchedLesson.id,
-          lessonTitle: matchedLesson.title,
-          zoomLink,
-          zoomMeetingId,
-          zoomPasscode,
-          scheduledTime,
-          recipientUserIds,
-          recipientEmails,
-          teacherNames,
-          studentCount: matchedStudents.length,
-          teacherCount: matchedTeachers.length,
-          studentReminderMessage: studentMsg,
-          teacherReminderMessage: teacherMsg,
-          readByUserIds: [],
-          createdBy: adminName,
-          createdAt: nowIso,
-        };
-
-        db.reminders.unshift(reminder);
-        createdReminders.push(reminder);
-        updatedLessons.push({
-          courseId: course.id,
-          courseTitle: course.title,
-          subject: course.subject,
-          level: course.level,
-          lessonId: matchedLesson.id,
-          lessonTitle: matchedLesson.title,
-          zoomLink,
-          zoomMeetingId,
-          zoomPasscode,
-          zoomScheduledAt: scheduledTime,
-        });
-      }
-
-      if (updatedLessons.length === 0) {
-        return {
-          ok: false,
-          status: 400,
-          error: 'Could not match any timetable slots or lessons in the database. Please specify a weekday (Monday–Saturday) or subject.',
-        };
-      }
-
-      saveDb(db);
-      return {
-        ok: true,
-        status: 201,
-        data: {
-          summary:
-            sanitizeText(parsed.summary, 400) ||
-            `Generated ${updatedLessons.length} Zoom link(s) across the timetable and dispatched reminders to teachers and enrolled students.`,
-          updatedLessons,
-          updatedRoutineSlots,
-          reminders: createdReminders,
-          recipientsNotified: notifiedUserIdsSet.size,
-        },
-      };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'AI Zoom command failed.';
-      const status = message.includes('GEMINI_API_KEY') ? 503 : 502;
-      return { ok: false, status, error: message };
-    }
-  }
-
-  app.post('/api/admin/ai-zoom-command', requireAdmin, async (req: AuthenticatedRequest, res) => {
-    const command = sanitizeText(req.body?.command, 1000);
-    const filterCourseId = sanitizeText(req.body?.courseId, 80);
-    const result = await executeAiZoomCommand(command, filterCourseId, req.authUser!.name);
-    if ('error' in result) {
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-    res.status(201).json(result.data);
+  // --- B.H.G Virtual Classroom Routes (Dual-Engine WebRTC, Moderation, Attendance, Materials, Chat & AI Assistant) ---
+  const { processDueReminders, canUserAccessClassroom } = registerVirtualClassroomRoutes(app, {
+    requireAuth,
+    requireVerifiedStaff,
+    requireAdmin,
+    getTeacherAccessRejectionReason,
+    enrichPublicUser,
+    parseGhanaDateTime,
+    formatGhanaDateTimeLabel,
+    findCoursesForRoutineSlot,
+    isServerlessEnvironment,
   });
-
-  app.post('/api/admin/ai-zoom-voice', requireAdmin, async (req: AuthenticatedRequest, res) => {
-    const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
-    const rawMimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'audio/webm';
-    const filterCourseId = sanitizeText(req.body?.courseId, 80);
-    const autoExecute = req.body?.autoExecute !== false;
-
-    if (!audioBase64 || audioBase64.length > 7_000_000 || !/^[A-Za-z0-9+/=]+$/.test(audioBase64)) {
-      res.status(400).json({ error: 'Valid audio recording payload is required (under 5 MB).' });
-      return;
-    }
-
-    const mimeMatch = rawMimeType.match(/^audio\/(webm|mp4|mpeg|mp3|ogg|wav|x-wav|aac|flac)(?:;\s*codecs=[^;]+)?$/i);
-    if (!mimeMatch) {
-      res.status(400).json({ error: 'Unsupported audio MIME type. Please record using microphone audio.' });
-      return;
-    }
-    const cleanMimeType = `audio/${mimeMatch[1].toLowerCase()}`;
-
-    try {
-      const ai = getGeminiClient();
-      const transcribeResponse = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: cleanMimeType,
-                data: audioBase64,
-              },
-            },
-            {
-              text: 'Transcribe this spoken administrator instruction for scheduling school Zoom lessons and sending teacher and student reminders in Ghana (e.g. JHS, BECE, SHS, WASSCE, Upper Primary, Mathematics, English, Science). Return only the clean spoken instruction text without quotes.',
-            },
-          ],
-        },
-      });
-
-      const transcript = sanitizeText(transcribeResponse.text, 1000);
-      if (transcript.length < 3) {
-        res.status(400).json({
-          error: 'Could not hear a clear spoken instruction. Please speak closer to your microphone and try again.',
-        });
-        return;
-      }
-
-      if (!autoExecute) {
-        res.json({ transcript, executed: false });
-        return;
-      }
-
-      const execResult = await executeAiZoomCommand(transcript, filterCourseId, req.authUser!.name);
-      if ('error' in execResult) {
-        res.status(execResult.status).json({ error: execResult.error, transcript });
-        return;
-      }
-
-      res.status(201).json({
-        transcript,
-        executed: true,
-        ...execResult.data,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Voice transcription failed.';
-      const status = message.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: message });
-    }
-  });
-
-  app.post('/api/admin/ai-zoom-speak', requireAdmin, async (req, res) => {
-    const text = sanitizeText(req.body?.text, 500);
-    if (text.length < 2) {
-      res.status(400).json({ error: 'Text to speak is required.' });
-      return;
-    }
-
-    try {
-      const ai = getGeminiClient();
-      const ttsResponse = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text,
-                speechMetadata: {
-                  style: 'Clear, calm, professional academic administrator assistant',
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Kore' },
-            },
-          },
-        },
-      });
-
-      const audioBase64 = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!audioBase64) {
-        res.status(502).json({ error: 'Voice synthesis returned empty audio.' });
-        return;
-      }
-
-      res.json({ audioBase64, mimeType: 'audio/wav' });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to generate spoken summary.';
-      const status = message.includes('GEMINI_API_KEY') ? 503 : 502;
-      res.status(status).json({ error: message });
-    }
-  });
-
-  const zoomOAuthStates = new Map<string, { userId: string; userName: string; exp: number }>();
-
-  function processDueReminders(): void {
-    const db = getDb();
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    let changed = false;
-
-    for (const rem of db.reminders) {
-      if (rem.reminderStatus === 'scheduled' && rem.remindAtIso) {
-        const remindAtMs = Date.parse(rem.remindAtIso);
-        if (Number.isFinite(remindAtMs) && nowMs >= remindAtMs) {
-          rem.reminderStatus = 'delivered';
-          rem.deliveredAt = nowIso;
-          changed = true;
-          if (rem.scheduledMeetingId) {
-            const mtg = db.scheduledMeetings.find((m) => m.id === rem.scheduledMeetingId);
-            if (mtg) {
-              mtg.reminderStatus = 'delivered';
-              mtg.deliveredAt = nowIso;
-            }
-          }
-        }
-      }
-    }
-
-    if (changed) {
-      saveDb(db);
-    }
-  }
-
-  setInterval(() => {
-    try {
-      processDueReminders();
-    } catch {
-      // keep background scheduler resilient
-    }
-  }, 15_000);
-
-  // --- Real Zoom OAuth & Scheduled Meetings CRUD ---
-  app.get('/api/zoom/status', requireVerifiedStaff, (_req, res) => {
-    const db = getDb();
-    res.json({ status: getZoomConnectionStatus(db) });
-  });
-
-  app.get('/api/zoom/oauth/url', requireVerifiedStaff, (req: AuthenticatedRequest, res) => {
-    try {
-      const now = Date.now();
-      for (const [key, entry] of zoomOAuthStates.entries()) {
-        if (entry.exp < now) zoomOAuthStates.delete(key);
-      }
-      const state = crypto.randomUUID();
-      zoomOAuthStates.set(state, {
-        userId: req.authUser!.userId,
-        userName: req.authUser!.name,
-        exp: now + 10 * 60_000,
-      });
-      const url = buildZoomOAuthAuthorizeUrl(state);
-      res.json({ url });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to start Zoom OAuth.';
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.get(['/api/zoom/oauth/callback', '/api/zoom/oauth/callback/'], async (req, res) => {
-    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
-    const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const state = typeof req.query.state === 'string' ? req.query.state : '';
-
-    if (oauthError) {
-      res.status(400).send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#f8f9fa;color:#0d2440;">
-        <h2>Zoom Connection Cancelled</h2>
-        <p>${escapeHtmlAttr(oauthError)}</p>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ type: 'ZOOM_OAUTH_ERROR', error: ${JSON.stringify(oauthError)} }, '*');
-            window.close();
-          }
-        </script>
-      </body></html>`);
-      return;
-    }
-
-    const storedState = zoomOAuthStates.get(state);
-    zoomOAuthStates.delete(state);
-    if (!storedState || storedState.exp < Date.now() || !code) {
-      res.status(400).send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#f8f9fa;color:#0d2440;">
-        <h2>Invalid or Expired OAuth Session</h2>
-        <p>Please close this window and click Connect Zoom Account again.</p>
-      </body></html>`);
-      return;
-    }
-
-    try {
-      const result = await exchangeZoomOAuthCode(code, storedState.userName);
-      res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#f8f9fa;color:#0d2440;text-align:center;">
-        <h2>Zoom Account Connected</h2>
-        <p>${escapeHtmlAttr(result.accountEmail || 'Your Zoom account')} is now connected to B.H.G Education Consult.</p>
-        <p style="font-size:13px;color:#555;">This window will close automatically.</p>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ type: 'ZOOM_OAUTH_SUCCESS', accountEmail: ${JSON.stringify(result.accountEmail || '')} }, '*');
-            window.close();
-          }
-        </script>
-      </body></html>`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to exchange Zoom OAuth token.';
-      res.status(502).send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#f8f9fa;color:#7f1d1d;">
-        <h2>Zoom Connection Error</h2>
-        <p>${escapeHtmlAttr(msg)}</p>
-        <script>
-          if (window.opener) {
-            window.opener.postMessage({ type: 'ZOOM_OAUTH_ERROR', error: ${JSON.stringify(msg)} }, '*');
-          }
-        </script>
-      </body></html>`);
-    }
-  });
-
-  app.post('/api/zoom/disconnect', requireVerifiedStaff, (_req, res) => {
-    const db = getDb();
-    db.zoomAuth = undefined;
-    saveDb(db);
-    res.json({ status: getZoomConnectionStatus(db) });
-  });
-
-  app.get('/api/zoom/meetings', requireAuth, (req: AuthenticatedRequest, res) => {
-    processDueReminders();
-    const db = getDb();
-    const session = req.authUser!;
-    const sorted = [...db.scheduledMeetings].sort(
-      (a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime()
-    );
-
-    if (session.role === 'admin') {
-      res.json({ meetings: sorted });
-      return;
-    }
-
-    const user = db.users.find((u) => u.id === session.userId);
-    if (!user) {
-      res.json({ meetings: [] });
-      return;
-    }
-
-    if (session.role === 'instructor') {
-      const rejection = getTeacherAccessRejectionReason(db, session);
-      if (rejection) {
-        res.status(403).json({ error: rejection });
-        return;
-      }
-      const enrichedUser = enrichPublicUser(user, db.courses);
-      const teacherMeetings = sorted.filter(
-        (m) =>
-          m.createdByUserId === user.id ||
-          isSubjectAssignedToTeacher(
-            enrichedUser,
-            { courseId: m.courseId, subjectName: m.subjectName, level: m.level },
-            db.courses
-          )
-      );
-      res.json({ meetings: teacherMeetings });
-      return;
-    }
-
-    const studentTrack = resolveUserTrack(user.gradeLevel);
-    const granted = new Set(Array.isArray(user.grantedCourseIds) ? user.grantedCourseIds : []);
-    const enrolled = new Set(db.enrollments.filter((e) => e.userId === user.id).map((e) => e.courseId));
-
-    const studentMeetings = sorted.filter(
-      (m) => m.level === studentTrack && (granted.has(m.courseId) || enrolled.has(m.courseId))
-    );
-    res.json({ meetings: studentMeetings });
-  });
-
-  app.post('/api/zoom/meetings', requireVerifiedStaff, async (req: AuthenticatedRequest, res) => {
-    const courseId = sanitizeText(req.body?.courseId, 80);
-    const requestedSubjectName = sanitizeText(req.body?.subjectName, 80);
-    const requestedClassName = sanitizeText(req.body?.className, 60);
-    const requestedCategory = sanitizeText(req.body?.category, 60);
-    const requestedProgramme = sanitizeText(req.body?.programme, 60);
-    const requestedBusinessOption = sanitizeText(req.body?.businessOption, 60);
-    const topic = sanitizeText(req.body?.topic, 180);
-    const date = sanitizeText(req.body?.date, 20);
-    const time = sanitizeText(req.body?.time, 20);
-    const durationMinutes = Math.max(15, Math.min(240, Number(req.body?.durationMinutes) || 60));
-    const leadRaw = Number(req.body?.reminderLeadMinutes);
-    const reminderLeadMinutes: ReminderLeadMinutes =
-      leadRaw === 0 || leadRaw === 15 || leadRaw === 30 || leadRaw === 60 ? leadRaw : 15;
-
-    if (!courseId) {
-      res.status(400).json({ error: 'Please select a registered subject.' });
-      return;
-    }
-    if (topic.length < 3) {
-      res.status(400).json({ error: 'Please enter a Meeting Topic or Lesson Title (at least 3 characters).' });
-      return;
-    }
-    const startDt = parseGhanaDateTime(date, time);
-    if (!startDt) {
-      res.status(400).json({ error: 'Please select a valid meeting date and time (Ghana GMT).' });
-      return;
-    }
-
-    const db = getDb();
-    const course = db.courses.find((c) => c.id === courseId);
-    if (!course) {
-      res.status(404).json({ error: 'Selected subject was not found in the LMS catalog.' });
-      return;
-    }
-
-    const effectiveSubject = requestedSubjectName || course.subjectName || course.subject;
-    const effectiveClass = requestedClassName || course.class;
-
-    if (req.authUser!.role === 'instructor') {
-      const teacherRaw = db.users.find((u) => u.id === req.authUser!.userId);
-      const teacherUser = teacherRaw ? enrichPublicUser(teacherRaw, db.courses) : null;
-      if (
-        !teacherUser ||
-        !isSubjectAssignedToTeacher(
-          teacherUser,
-          { courseId: course.id, subjectName: effectiveSubject, level: course.level },
-          db.courses
-        )
-      ) {
-        res.status(403).json({
-          error: 'You can only schedule Zoom meetings for subjects assigned to your teacher profile.',
-        });
-        return;
-      }
-    }
-
-    const effectiveCategory =
-      requestedCategory ||
-      (course.level === 'Upper Primary'
-        ? 'Upper Primary Subjects'
-        : course.level === 'JHS / BECE'
-          ? getCourseCategory(course) === 'core'
-            ? 'JHS Core Subjects'
-            : 'JHS Other Subjects'
-          : getCourseCategory(course) === 'core'
-            ? 'WASSCE Core Subjects'
-            : 'WASSCE Elective Subjects');
-    const effectiveProgramme =
-      requestedProgramme ||
-      (course.shsProgramme
-        ? course.shsProgramme === 'Science'
-          ? 'General Science Programme'
-          : `${course.shsProgramme} Programme`
-        : undefined);
-    const effectiveBusinessOption = requestedBusinessOption || undefined;
-
-    try {
-      const agendaParts = [course.level, effectiveClass, effectiveCategory, effectiveProgramme].filter(Boolean);
-      const createdZoom = await createZoomMeetingApi(db, {
-        topic: `${effectiveSubject}: ${topic}`,
-        date,
-        time,
-        durationMinutes,
-        agenda: `${agendaParts.join(' · ')} — ${effectiveSubject}: ${topic}`,
-      });
-
-      const startTimeIso = startDt.toISOString();
-      const scheduledTime = formatGhanaDateTimeLabel(startTimeIso, durationMinutes);
-      const remindAtMs = startDt.getTime() - reminderLeadMinutes * 60_000;
-      const remindAtIso = new Date(remindAtMs).toISOString();
-      const nowIso = new Date().toISOString();
-      const dueImmediately = reminderLeadMinutes === 0 || Date.now() >= remindAtMs;
-      const reminderStatus = dueImmediately ? 'delivered' : 'scheduled';
-      const deliveredAt = dueImmediately ? nowIso : undefined;
-
-      const matchedTeachers = matchTeachersForSubjectAndCourse(db.users, `${effectiveSubject} ${course.subject}`, [
-        course.instructorName,
-        req.authUser!.name,
-      ]);
-      const matchedStudents = db.users.filter((u) => {
-        if (u.role !== 'student') return false;
-        if (resolveUserTrack(u.gradeLevel) !== course.level) return false;
-        const hasGrant = Array.isArray(u.grantedCourseIds) && u.grantedCourseIds.includes(course.id);
-        const hasEnr = db.enrollments.some((e) => e.userId === u.id && e.courseId === course.id);
-        return hasGrant || hasEnr;
-      });
-
-      const recipientUserIds = Array.from(
-        new Set([...matchedTeachers.map((t) => t.id), ...matchedStudents.map((s) => s.id)])
-      );
-      const recipientEmails = Array.from(
-        new Set([...matchedTeachers.map((t) => t.email), ...matchedStudents.map((s) => s.email)])
-      );
-      const teacherNames = Array.from(
-        new Set([req.authUser!.name, course.instructorName, ...matchedTeachers.map((t) => t.name)].filter(Boolean))
-      );
-
-      const meetingRecordId = `zmtg_${crypto.randomUUID()}`;
-      const reminderId = `rem_${crypto.randomUUID()}`;
-
-      const meeting: ScheduledZoomMeeting = {
-        id: meetingRecordId,
-        zoomMeetingId: createdZoom.zoomMeetingId,
-        zoomLink: createdZoom.zoomLink,
-        passcode: createdZoom.passcode,
-        courseId: course.id,
-        courseTitle: course.title,
-        subjectName: effectiveSubject,
-        level: course.level,
-        className: effectiveClass,
-        category: effectiveCategory,
-        programme: effectiveProgramme,
-        businessOption: effectiveBusinessOption,
-        topic,
-        date,
-        time,
-        startTimeIso,
-        durationMinutes,
-        reminderLeadMinutes,
-        remindAtIso,
-        reminderStatus,
-        deliveredAt,
-        reminderId,
-        teacherNames,
-        studentCount: matchedStudents.length,
-        teacherCount: matchedTeachers.length,
-        recipientUserIds,
-        createdByUserId: req.authUser!.userId,
-        createdByName: req.authUser!.name,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
-      const classLabel = effectiveClass ? ` (${effectiveClass})` : '';
-      const studentMsg = `Class Reminder (${scheduledTime}): Join your ${effectiveSubject}${classLabel} Zoom lesson on "${topic}". Link: ${createdZoom.zoomLink}`;
-      const teacherMsg = `Teaching Reminder (${scheduledTime}): Host ${effectiveSubject}${classLabel} — "${topic}". Zoom ID: ${createdZoom.zoomMeetingId}.`;
-
-      const firstLesson = course.modules[0]?.lessons[0];
-      if (firstLesson) {
-        firstLesson.zoomLink = createdZoom.zoomLink;
-        firstLesson.zoomMeetingId = createdZoom.zoomMeetingId;
-        firstLesson.zoomPasscode = createdZoom.passcode;
-        firstLesson.zoomScheduledAt = scheduledTime;
-      }
-
-      const reminder: LessonReminder = {
-        id: reminderId,
-        scheduledMeetingId: meetingRecordId,
-        courseId: course.id,
-        matchedCourseIds: [course.id],
-        courseTitle: course.title,
-        subject: effectiveSubject,
-        level: course.level,
-        className: effectiveClass,
-        category: effectiveCategory,
-        programme: effectiveProgramme,
-        businessOption: effectiveBusinessOption,
-        lessonId: firstLesson?.id || meetingRecordId,
-        lessonTitle: topic,
-        zoomLink: createdZoom.zoomLink,
-        zoomMeetingId: createdZoom.zoomMeetingId,
-        zoomPasscode: createdZoom.passcode,
-        scheduledTime,
-        date,
-        time,
-        startTimeIso,
-        durationMinutes,
-        reminderLeadMinutes,
-        remindAtIso,
-        reminderStatus,
-        deliveredAt,
-        recipientUserIds,
-        recipientEmails,
-        teacherNames,
-        studentCount: matchedStudents.length,
-        teacherCount: matchedTeachers.length,
-        studentReminderMessage: studentMsg,
-        teacherReminderMessage: teacherMsg,
-        readByUserIds: [],
-        createdBy: req.authUser!.name,
-        createdAt: nowIso,
-      };
-
-      db.scheduledMeetings.push(meeting);
-      db.scheduledMeetings.sort((a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime());
-      db.reminders.unshift(reminder);
-      saveDb(db);
-
-      res.status(201).json({ meeting, reminder });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to create Zoom meeting.';
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.patch('/api/zoom/meetings/:meetingId', requireVerifiedStaff, async (req: AuthenticatedRequest, res) => {
-    const db = getDb();
-    const meeting = db.scheduledMeetings.find((m) => m.id === req.params.meetingId);
-    if (!meeting) {
-      res.status(404).json({ error: 'Scheduled meeting not found.' });
-      return;
-    }
-
-    let enrichedTeacher: PublicUser | null = null;
-    if (req.authUser!.role === 'instructor') {
-      const teacherRaw = db.users.find((u) => u.id === req.authUser!.userId);
-      enrichedTeacher = teacherRaw ? enrichPublicUser(teacherRaw, db.courses) : null;
-      const canEditExisting =
-        Boolean(enrichedTeacher) &&
-        (meeting.createdByUserId === enrichedTeacher!.id ||
-          isSubjectAssignedToTeacher(
-            enrichedTeacher,
-            { courseId: meeting.courseId, subjectName: meeting.subjectName, level: meeting.level },
-            db.courses
-          ));
-      if (!canEditExisting) {
-        res.status(403).json({ error: 'You can only edit Zoom meetings for your assigned teaching subjects.' });
-        return;
-      }
-    }
-
-    const courseId = sanitizeText(req.body?.courseId, 80) || meeting.courseId;
-    const requestedSubjectName = sanitizeText(req.body?.subjectName, 80);
-    const requestedClassName = sanitizeText(req.body?.className, 60);
-    const requestedCategory = sanitizeText(req.body?.category, 60);
-    const requestedProgramme = sanitizeText(req.body?.programme, 60);
-    const requestedBusinessOption = sanitizeText(req.body?.businessOption, 60);
-    const topic = sanitizeText(req.body?.topic, 180) || meeting.topic;
-    const date = sanitizeText(req.body?.date, 20) || meeting.date;
-    const time = sanitizeText(req.body?.time, 20) || meeting.time;
-    const durationMinutes =
-      req.body?.durationMinutes !== undefined
-        ? Math.max(15, Math.min(240, Number(req.body.durationMinutes) || 60))
-        : meeting.durationMinutes;
-    const leadRaw =
-      req.body?.reminderLeadMinutes !== undefined ? Number(req.body.reminderLeadMinutes) : meeting.reminderLeadMinutes;
-    const reminderLeadMinutes: ReminderLeadMinutes =
-      leadRaw === 0 || leadRaw === 15 || leadRaw === 30 || leadRaw === 60 ? leadRaw : 15;
-
-    const course = db.courses.find((c) => c.id === courseId);
-    if (!course) {
-      res.status(404).json({ error: 'Selected subject was not found.' });
-      return;
-    }
-    if (topic.length < 3) {
-      res.status(400).json({ error: 'Meeting topic must be at least 3 characters.' });
-      return;
-    }
-    const startDt = parseGhanaDateTime(date, time);
-    if (!startDt) {
-      res.status(400).json({ error: 'Valid meeting date and time (Ghana GMT) are required.' });
-      return;
-    }
-
-    const effectiveSubject = requestedSubjectName || meeting.subjectName || course.subjectName || course.subject;
-    if (
-      req.authUser!.role === 'instructor' &&
-      !isSubjectAssignedToTeacher(
-        enrichedTeacher,
-        { courseId: course.id, subjectName: effectiveSubject, level: course.level },
-        db.courses
-      )
-    ) {
-      res.status(403).json({
-        error: 'You cannot move a scheduled meeting to a subject that is not assigned to your profile.',
-      });
-      return;
-    }
-    const effectiveClass = requestedClassName || meeting.className || course.class;
-    const effectiveCategory =
-      requestedCategory ||
-      meeting.category ||
-      (course.level === 'Upper Primary'
-        ? 'Upper Primary Subjects'
-        : course.level === 'JHS / BECE'
-          ? getCourseCategory(course) === 'core'
-            ? 'JHS Core Subjects'
-            : 'JHS Other Subjects'
-          : getCourseCategory(course) === 'core'
-            ? 'WASSCE Core Subjects'
-            : 'WASSCE Elective Subjects');
-    const effectiveProgramme =
-      requestedProgramme ||
-      (course.level === 'SHS / WASSCE' && effectiveCategory === 'WASSCE Elective Subjects'
-        ? meeting.programme ||
-          (course.shsProgramme === 'Science'
-            ? 'General Science Programme'
-            : course.shsProgramme
-              ? `${course.shsProgramme} Programme`
-              : undefined)
-        : undefined);
-    const effectiveBusinessOption =
-      effectiveProgramme === 'Business Programme' ? requestedBusinessOption || meeting.businessOption : undefined;
-
-    try {
-      const agendaParts = [course.level, effectiveClass, effectiveCategory, effectiveProgramme].filter(Boolean);
-      await updateZoomMeetingApi(db, meeting.zoomMeetingId, {
-        topic: `${effectiveSubject}: ${topic}`,
-        date,
-        time,
-        durationMinutes,
-        agenda: `${agendaParts.join(' · ')} — ${effectiveSubject}: ${topic}`,
-      });
-
-      const startTimeIso = startDt.toISOString();
-      const scheduledTime = formatGhanaDateTimeLabel(startTimeIso, durationMinutes);
-      const remindAtMs = startDt.getTime() - reminderLeadMinutes * 60_000;
-      const remindAtIso = new Date(remindAtMs).toISOString();
-      const nowIso = new Date().toISOString();
-      const dueImmediately = reminderLeadMinutes === 0 || Date.now() >= remindAtMs;
-      const reminderStatus = dueImmediately ? 'delivered' : 'scheduled';
-      const deliveredAt = dueImmediately ? nowIso : undefined;
-
-      const matchedTeachers = matchTeachersForSubjectAndCourse(db.users, `${effectiveSubject} ${course.subject}`, [
-        course.instructorName,
-        req.authUser!.name,
-      ]);
-      const matchedStudents = db.users.filter((u) => {
-        if (u.role !== 'student') return false;
-        if (resolveUserTrack(u.gradeLevel) !== course.level) return false;
-        const hasGrant = Array.isArray(u.grantedCourseIds) && u.grantedCourseIds.includes(course.id);
-        const hasEnr = db.enrollments.some((e) => e.userId === u.id && e.courseId === course.id);
-        return hasGrant || hasEnr;
-      });
-      const recipientUserIds = Array.from(
-        new Set([...matchedTeachers.map((t) => t.id), ...matchedStudents.map((s) => s.id)])
-      );
-      const recipientEmails = Array.from(
-        new Set([...matchedTeachers.map((t) => t.email), ...matchedStudents.map((s) => s.email)])
-      );
-      const teacherNames = Array.from(
-        new Set([req.authUser!.name, course.instructorName, ...matchedTeachers.map((t) => t.name)].filter(Boolean))
-      );
-
-      meeting.courseId = course.id;
-      meeting.courseTitle = course.title;
-      meeting.subjectName = effectiveSubject;
-      meeting.level = course.level;
-      meeting.className = effectiveClass;
-      meeting.category = effectiveCategory;
-      meeting.programme = effectiveProgramme;
-      meeting.businessOption = effectiveBusinessOption;
-      meeting.topic = topic;
-      meeting.date = date;
-      meeting.time = time;
-      meeting.startTimeIso = startTimeIso;
-      meeting.durationMinutes = durationMinutes;
-      meeting.reminderLeadMinutes = reminderLeadMinutes;
-      meeting.remindAtIso = remindAtIso;
-      meeting.reminderStatus = reminderStatus;
-      meeting.deliveredAt = deliveredAt;
-      meeting.teacherNames = teacherNames;
-      meeting.studentCount = matchedStudents.length;
-      meeting.teacherCount = matchedTeachers.length;
-      meeting.recipientUserIds = recipientUserIds;
-      meeting.updatedAt = nowIso;
-
-      const classLabel = effectiveClass ? ` (${effectiveClass})` : '';
-      const reminder = db.reminders.find(
-        (r) => r.id === meeting.reminderId || r.scheduledMeetingId === meeting.id
-      );
-      if (reminder) {
-        reminder.courseId = course.id;
-        reminder.matchedCourseIds = [course.id];
-        reminder.courseTitle = course.title;
-        reminder.subject = effectiveSubject;
-        reminder.level = course.level;
-        reminder.className = effectiveClass;
-        reminder.category = effectiveCategory;
-        reminder.programme = effectiveProgramme;
-        reminder.businessOption = effectiveBusinessOption;
-        reminder.lessonTitle = topic;
-        reminder.scheduledTime = scheduledTime;
-        reminder.date = date;
-        reminder.time = time;
-        reminder.startTimeIso = startTimeIso;
-        reminder.durationMinutes = durationMinutes;
-        reminder.reminderLeadMinutes = reminderLeadMinutes;
-        reminder.remindAtIso = remindAtIso;
-        reminder.reminderStatus = reminderStatus;
-        reminder.deliveredAt = deliveredAt;
-        reminder.recipientUserIds = recipientUserIds;
-        reminder.recipientEmails = recipientEmails;
-        reminder.teacherNames = teacherNames;
-        reminder.studentCount = matchedStudents.length;
-        reminder.teacherCount = matchedTeachers.length;
-        reminder.studentReminderMessage = `Updated Schedule (${scheduledTime}): Join your ${effectiveSubject}${classLabel} Zoom lesson on "${topic}". Link: ${meeting.zoomLink}`;
-        reminder.teacherReminderMessage = `Updated Schedule (${scheduledTime}): Host ${effectiveSubject}${classLabel} — "${topic}". Zoom ID: ${meeting.zoomMeetingId}.`;
-      }
-
-      db.scheduledMeetings.sort((a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime());
-      saveDb(db);
-      res.json({ meeting, reminder });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to update Zoom schedule.';
-      res.status(400).json({ error: message });
-    }
-  });
-
-  app.delete('/api/zoom/meetings/:meetingId', requireVerifiedStaff, async (req: AuthenticatedRequest, res) => {
-    const db = getDb();
-    const index = db.scheduledMeetings.findIndex((m) => m.id === req.params.meetingId);
-    if (index === -1) {
-      res.status(404).json({ error: 'Scheduled meeting not found.' });
-      return;
-    }
-
-    const meeting = db.scheduledMeetings[index];
-    if (req.authUser!.role === 'instructor') {
-      const teacherRaw = db.users.find((u) => u.id === req.authUser!.userId);
-      const teacherUser = teacherRaw ? enrichPublicUser(teacherRaw, db.courses) : null;
-      const canDelete =
-        Boolean(teacherUser) &&
-        (meeting.createdByUserId === teacherUser!.id ||
-          isSubjectAssignedToTeacher(
-            teacherUser,
-            { courseId: meeting.courseId, subjectName: meeting.subjectName, level: meeting.level },
-            db.courses
-          ));
-      if (!canDelete) {
-        res.status(403).json({ error: 'You can only delete Zoom meetings for your assigned teaching subjects.' });
-        return;
-      }
-    }
-
-    try {
-      await deleteZoomMeetingApi(db, meeting.zoomMeetingId);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to delete meeting from Zoom.';
-      res.status(502).json({ error: message });
-      return;
-    }
-
-    db.scheduledMeetings.splice(index, 1);
-    db.reminders = db.reminders.filter(
-      (r) => r.scheduledMeetingId !== meeting.id && r.id !== meeting.reminderId
-    );
-
-    const course = db.courses.find((c) => c.id === meeting.courseId);
-    if (course) {
-      for (const mod of course.modules) {
-        for (const les of mod.lessons) {
-          if (les.zoomLink === meeting.zoomLink) {
-            les.zoomLink = undefined;
-            les.zoomMeetingId = undefined;
-            les.zoomPasscode = undefined;
-            les.zoomScheduledAt = undefined;
-          }
-        }
-      }
-    }
-
-    saveDb(db);
-    res.json({ ok: true });
-  });
-
-  app.post('/api/zoom/meetings/:meetingId/send-reminder', requireVerifiedStaff, (req: AuthenticatedRequest, res) => {
-    const db = getDb();
-    const meeting = db.scheduledMeetings.find((m) => m.id === req.params.meetingId);
-    if (!meeting) {
-      res.status(404).json({ error: 'Scheduled meeting not found.' });
-      return;
-    }
-
-    if (req.authUser!.role === 'instructor') {
-      const teacherRaw = db.users.find((u) => u.id === req.authUser!.userId);
-      const teacherUser = teacherRaw ? enrichPublicUser(teacherRaw, db.courses) : null;
-      const canDispatch =
-        Boolean(teacherUser) &&
-        (meeting.createdByUserId === teacherUser!.id ||
-          isSubjectAssignedToTeacher(
-            teacherUser,
-            { courseId: meeting.courseId, subjectName: meeting.subjectName, level: meeting.level },
-            db.courses
-          ));
-      if (!canDispatch) {
-        res.status(403).json({ error: 'You can only send student reminders for your assigned teaching subjects.' });
-        return;
-      }
-    }
-
-    const course = db.courses.find((c) => c.id === meeting.courseId);
-    const matchedTeachers = matchTeachersForSubjectAndCourse(
-      db.users,
-      `${meeting.subjectName} ${course?.subject || ''}`,
-      [meeting.createdByName, course?.instructorName || ''].filter(Boolean)
-    );
-    const matchedStudents = db.users.filter((u) => {
-      if (u.role !== 'student') return false;
-      if (resolveUserTrack(u.gradeLevel) !== meeting.level) return false;
-      const hasGrant = Array.isArray(u.grantedCourseIds) && u.grantedCourseIds.includes(meeting.courseId);
-      const hasEnr = db.enrollments.some((e) => e.userId === u.id && e.courseId === meeting.courseId);
-      return hasGrant || hasEnr;
-    });
-
-    const recipientUserIds = Array.from(
-      new Set([...matchedTeachers.map((t) => t.id), ...matchedStudents.map((s) => s.id)])
-    );
-    const recipientEmails = Array.from(
-      new Set([...matchedTeachers.map((t) => t.email), ...matchedStudents.map((s) => s.email)])
-    );
-    const teacherNames = Array.from(
-      new Set([...(meeting.teacherNames || []), req.authUser!.name, ...matchedTeachers.map((t) => t.name)].filter(Boolean))
-    );
-
-    const nowIso = new Date().toISOString();
-    const scheduledTime = formatGhanaDateTimeLabel(meeting.startTimeIso, meeting.durationMinutes);
-    const classLabel = meeting.className ? ` (${meeting.className})` : '';
-
-    meeting.reminderStatus = 'delivered';
-    meeting.deliveredAt = nowIso;
-    meeting.studentCount = matchedStudents.length;
-    meeting.teacherCount = matchedTeachers.length;
-    meeting.recipientUserIds = recipientUserIds;
-    meeting.teacherNames = teacherNames;
-    meeting.updatedAt = nowIso;
-
-    let reminder = db.reminders.find(
-      (r) => r.id === meeting.reminderId || r.scheduledMeetingId === meeting.id
-    );
-    if (reminder) {
-      reminder.reminderStatus = 'delivered';
-      reminder.deliveredAt = nowIso;
-      reminder.scheduledTime = scheduledTime;
-      reminder.recipientUserIds = recipientUserIds;
-      reminder.recipientEmails = recipientEmails;
-      reminder.teacherNames = teacherNames;
-      reminder.studentCount = matchedStudents.length;
-      reminder.teacherCount = matchedTeachers.length;
-      reminder.studentReminderMessage = `Class Reminder (${scheduledTime}): Join your ${meeting.subjectName}${classLabel} Zoom lesson on "${meeting.topic}". Link: ${meeting.zoomLink}`;
-      reminder.teacherReminderMessage = `Teaching Reminder (${scheduledTime}): Host ${meeting.subjectName}${classLabel} — "${meeting.topic}". Zoom ID: ${meeting.zoomMeetingId}.`;
-    } else {
-      const reminderId = `rem_${crypto.randomUUID()}`;
-      meeting.reminderId = reminderId;
-      reminder = {
-        id: reminderId,
-        scheduledMeetingId: meeting.id,
-        courseId: meeting.courseId,
-        matchedCourseIds: [meeting.courseId],
-        courseTitle: meeting.courseTitle,
-        subject: meeting.subjectName,
-        level: meeting.level,
-        className: meeting.className,
-        category: meeting.category,
-        programme: meeting.programme,
-        businessOption: meeting.businessOption,
-        lessonId: course?.modules[0]?.lessons[0]?.id || meeting.id,
-        lessonTitle: meeting.topic,
-        zoomLink: meeting.zoomLink,
-        zoomMeetingId: meeting.zoomMeetingId,
-        zoomPasscode: meeting.passcode,
-        scheduledTime,
-        date: meeting.date,
-        time: meeting.time,
-        startTimeIso: meeting.startTimeIso,
-        durationMinutes: meeting.durationMinutes,
-        reminderLeadMinutes: meeting.reminderLeadMinutes,
-        remindAtIso: nowIso,
-        reminderStatus: 'delivered',
-        deliveredAt: nowIso,
-        recipientUserIds,
-        recipientEmails,
-        teacherNames,
-        studentCount: matchedStudents.length,
-        teacherCount: matchedTeachers.length,
-        studentReminderMessage: `Class Reminder (${scheduledTime}): Join your ${meeting.subjectName}${classLabel} Zoom lesson on "${meeting.topic}". Link: ${meeting.zoomLink}`,
-        teacherReminderMessage: `Teaching Reminder (${scheduledTime}): Host ${meeting.subjectName}${classLabel} — "${meeting.topic}". Zoom ID: ${meeting.zoomMeetingId}.`,
-        readByUserIds: [],
-        createdBy: req.authUser!.name,
-        createdAt: nowIso,
-      };
-      db.reminders.unshift(reminder);
-    }
-
-    saveDb(db);
-    res.json({ meeting, reminder, studentsNotified: matchedStudents.length });
-  });
+  app.locals.canUserAccessClassroom = canUserAccessClassroom;
 
   app.get('/api/reminders', requireAuth, (req: AuthenticatedRequest, res) => {
     processDueReminders();
@@ -3990,7 +2730,7 @@ async function createServer() {
   });
 
   // --- Teacher Application, Verification & Suspension System ---
-  const DOCS_DIR = path.resolve(process.cwd(), 'data', 'teacher-docs');
+  const DOCS_DIR = path.join(resolveWritableDataDir(), 'teacher-docs');
 
   function ensureDocsDir(): void {
     if (!fs.existsSync(DOCS_DIR)) {
@@ -4734,14 +3474,15 @@ async function createServer() {
           )
         );
 
-    const scheduledMeetings = [...db.scheduledMeetings]
+    const virtualClassrooms = [...db.virtualClassrooms]
       .filter(
-        (m) =>
+        (cls) =>
           isAdmin ||
-          m.createdByUserId === session.userId ||
+          cls.createdByUserId === session.userId ||
+          cls.assignedTeacherIds.includes(session.userId) ||
           isSubjectAssignedToTeacher(
             teacherUser,
-            { courseId: m.courseId, subjectName: m.subjectName, level: m.level },
+            { courseId: cls.courseId, subjectName: cls.subjectName, level: cls.level },
             db.courses
           )
       )
@@ -4779,7 +3520,7 @@ async function createServer() {
       studentsBySubject,
       courses: scopedCourses,
       liveSessions,
-      scheduledMeetings,
+      virtualClassrooms,
       routineSlots,
       reminders,
       pendingAssignmentsCount,
@@ -5078,8 +3819,8 @@ async function createServer() {
     }
   });
 
-  // --- Admin / Staff Overview ---
-  app.get('/api/admin/overview', requireVerifiedStaff, (_req, res) => {
+  // --- Admin Overview (Strictly Admin Only) ---
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     const db = getDb();
     const students = db.users.map((u) => enrichPublicUser(u, db.courses));
     res.json({
@@ -5089,7 +3830,7 @@ async function createServer() {
         totalEnrollments: db.enrollments.length,
         pendingAdmissions: db.admissions.filter((a) => a.status === 'pending_review').length,
         pendingAssignments: db.assignments.filter((a) => a.status === 'submitted').length,
-        liveSessionsCount: db.liveSessions.length,
+        liveSessionsCount: db.virtualClassrooms.filter((c) => c.status === 'live').length + db.liveSessions.length,
       },
       students,
       enrollments: db.enrollments,
@@ -5109,28 +3850,36 @@ async function createServer() {
     res.status(status).json({ error: message });
   });
 
-  // --- SEO Crawler Endpoints: robots.txt & sitemap.xml ---
+  // --- SEO & Security Crawler Endpoints: robots.txt, sitemap.xml, security.txt ---
   const resolvePublicBaseUrl = (req: Request): string => {
     const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
     if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
       return envUrl;
     }
     const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'https';
-    const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
+    const host =
+      (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
+      req.get('host') ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+      process.env.VERCEL_URL?.trim() ||
+      'localhost:3000';
     return `${proto}://${host}`;
   };
 
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolvePublicBaseUrl(req);
-    res.type('text/plain').send(
-      [
-        'User-agent: *',
-        'Allow: /',
-        'Disallow: /api/',
-        'Disallow: /admin',
-        `Sitemap: ${baseUrl}/sitemap.xml`,
-      ].join('\n')
-    );
+    res
+      .type('text/plain')
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(
+        [
+          'User-agent: *',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /admin',
+          `Sitemap: ${baseUrl}/sitemap.xml`,
+        ].join('\n')
+      );
   });
 
   app.get('/sitemap.xml', (req, res) => {
@@ -5171,12 +3920,35 @@ async function createServer() {
 
     res
       .type('application/xml')
+      .setHeader('Cache-Control', 'public, max-age=3600')
       .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>`);
   });
 
+  app.get('/.well-known/security.txt', (req, res) => {
+    const baseUrl = resolvePublicBaseUrl(req);
+    res
+      .type('text/plain; charset=utf-8')
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(
+        [
+          'Contact: mailto:bhgeduconsult7@gmail.com',
+          'Preferred-Languages: en',
+          `Canonical: ${baseUrl}/.well-known/security.txt`,
+          'Expires: 2027-12-31T23:59:59.000Z',
+        ].join('\n') + '\n'
+      );
+  });
+
+  // Explicitly return 404 for unhandled /.well-known paths (e.g. openid-configuration, apple-app-site-association)
+  // rather than letting the SPA HTML catchall disguise them as 200 OK.
+  app.use('/.well-known', (_req, res) => {
+    res.status(404).type('text/plain').send('Not Found');
+  });
+
   // --- Vite Dev Middleware / Production Static Serving ---
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+  if (process.env.NODE_ENV !== 'production' && !isServerlessEnvironment) {
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -5184,8 +3956,14 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir, { index: false }));
-    app.get('*', (req, res) => {
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir, { index: false }));
+    }
+    app.get('/{*splat}', (req, res) => {
+      if (/\.(?:js|css|map|png|jpg|jpeg|webp|svg|ico|woff2?|ttf|json|xml|txt)$/i.test(req.path)) {
+        res.status(404).type('text/plain').send('Not Found');
+        return;
+      }
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         const baseUrl = resolvePublicBaseUrl(req);
@@ -5201,12 +3979,25 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`B.H.G Education Consult LMS server running on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-createServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const currentFilePath = fileURLToPath(import.meta.url);
+const entryScriptPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (!isServerlessEnvironment && entryScriptPath === currentFilePath) {
+  const port = Number(process.env.PORT) || 3000;
+  createApp()
+    .then((app) => {
+      const httpServer = http.createServer(app);
+      attachClassroomSignaling(httpServer, {
+        canUserAccessClassroom: app.locals.canUserAccessClassroom,
+      });
+      httpServer.listen(port, '0.0.0.0', () => {
+        console.log(`B.H.G Education Consult LMS server running on http://0.0.0.0:${port}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start server:', err);
+      process.exit(1);
+    });
+}

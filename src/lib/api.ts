@@ -5,6 +5,11 @@ import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
   AssignmentSubmission,
+  ClassroomAttendanceRecord,
+  ClassroomChatMessage,
+  ClassroomJoinMode,
+  ClassroomMaterial,
+  ClassroomMediaStatus,
   Course,
   CourseCategory,
   Enrollment,
@@ -24,12 +29,11 @@ import type {
   RoutineActivityType,
   RoutineDay,
   RoutineSlot,
-  ScheduledZoomMeeting,
   ShsProgramme,
   TeacherApplication,
   TeacherAssignedSubject,
   TeacherDashboardData,
-  ZoomConnectionStatus,
+  VirtualClassroom,
 } from '../types/lms';
 
 let memoryToken: string | null = null;
@@ -415,32 +419,32 @@ export const api = {
       method: 'DELETE',
     }),
 
-  runAdminAiZoomCommand: (body: { command: string; courseId?: string }) =>
+  runAdminAiClassroomCommand: (body: { command: string; courseId?: string }) =>
     apiFetch<{
       summary: string;
       updatedLessons: {
         routineSlotId?: string;
         routineDay?: RoutineDay;
+        classroomId: string;
+        classroomJoinPath: string;
         courseId: string;
         courseTitle: string;
         subject: string;
         level: LevelTrack;
         lessonId: string;
         lessonTitle: string;
-        zoomLink: string;
-        zoomMeetingId: string;
-        zoomPasscode: string;
-        zoomScheduledAt: string;
+        scheduledAt: string;
       }[];
       updatedRoutineSlots?: RoutineSlot[];
+      classrooms: VirtualClassroom[];
       reminders: LessonReminder[];
       recipientsNotified: number;
-    }>('/api/admin/ai-zoom-command', {
+    }>('/api/admin/ai-classroom-command', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
-  runAdminAiZoomVoice: (body: {
+  runAdminAiClassroomVoice: (body: {
     audioBase64: string;
     mimeType: string;
     courseId?: string;
@@ -453,39 +457,36 @@ export const api = {
       updatedLessons?: {
         routineSlotId?: string;
         routineDay?: RoutineDay;
+        classroomId: string;
+        classroomJoinPath: string;
         courseId: string;
         courseTitle: string;
         subject: string;
         level: LevelTrack;
         lessonId: string;
         lessonTitle: string;
-        zoomLink: string;
-        zoomMeetingId: string;
-        zoomPasscode: string;
-        zoomScheduledAt: string;
+        scheduledAt: string;
       }[];
       updatedRoutineSlots?: RoutineSlot[];
+      classrooms?: VirtualClassroom[];
       reminders?: LessonReminder[];
       recipientsNotified?: number;
-    }>('/api/admin/ai-zoom-voice', {
+    }>('/api/admin/ai-classroom-voice', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   speakAdminAiSummary: (text: string) =>
-    apiFetch<{ audioBase64: string; mimeType: string }>('/api/admin/ai-zoom-speak', {
+    apiFetch<{ audioBase64: string; mimeType: string }>('/api/admin/ai-classroom-speak', {
       method: 'POST',
       body: JSON.stringify({ text }),
     }),
 
-  getZoomStatus: () => apiFetch<{ status: ZoomConnectionStatus }>('/api/zoom/status'),
-  getZoomOAuthUrl: () => apiFetch<{ url: string }>('/api/zoom/oauth/url'),
-  disconnectZoom: () =>
-    apiFetch<{ status: ZoomConnectionStatus }>('/api/zoom/disconnect', {
-      method: 'POST',
-    }),
-  getScheduledMeetings: () => apiFetch<{ meetings: ScheduledZoomMeeting[] }>('/api/zoom/meetings'),
-  createScheduledMeeting: (body: {
+  getClassroomMediaStatus: () => apiFetch<{ status: ClassroomMediaStatus }>('/api/classrooms/config-status'),
+  getVirtualClassrooms: () => apiFetch<{ classrooms: VirtualClassroom[] }>('/api/classrooms'),
+  getVirtualClassroom: (classroomId: string) =>
+    apiFetch<{ classroom: VirtualClassroom; isHost: boolean }>(`/api/classrooms/${encodeURIComponent(classroomId)}`),
+  createVirtualClassroom: (body: {
     courseId: string;
     subjectName?: string;
     className?: string;
@@ -493,49 +494,221 @@ export const api = {
     programme?: string;
     businessOption?: string;
     topic: string;
+    description?: string;
     date: string;
     time: string;
     durationMinutes: number;
     reminderLeadMinutes: ReminderLeadMinutes;
+    assignedTeacherIds?: string[];
+    allowAudioOnly?: boolean;
   }) =>
-    apiFetch<{ meeting: ScheduledZoomMeeting; reminder: LessonReminder }>('/api/zoom/meetings', {
+    apiFetch<{ classroom: VirtualClassroom; reminder: LessonReminder }>('/api/classrooms', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateScheduledMeeting: (
-    meetingId: string,
+  updateVirtualClassroom: (
+    classroomId: string,
     body: {
-      courseId: string;
+      courseId?: string;
       subjectName?: string;
       className?: string;
       category?: string;
       programme?: string;
       businessOption?: string;
-      topic: string;
-      date: string;
-      time: string;
-      durationMinutes: number;
-      reminderLeadMinutes: ReminderLeadMinutes;
+      topic?: string;
+      description?: string;
+      date?: string;
+      time?: string;
+      durationMinutes?: number;
+      reminderLeadMinutes?: ReminderLeadMinutes;
+      assignedTeacherIds?: string[];
+      allowAudioOnly?: boolean;
     }
   ) =>
-    apiFetch<{ meeting: ScheduledZoomMeeting; reminder?: LessonReminder }>(
-      `/api/zoom/meetings/${encodeURIComponent(meetingId)}`,
+    apiFetch<{ classroom: VirtualClassroom; reminder?: LessonReminder }>(
+      `/api/classrooms/${encodeURIComponent(classroomId)}`,
       {
         method: 'PATCH',
         body: JSON.stringify(body),
       }
     ),
-  deleteScheduledMeeting: (meetingId: string) =>
-    apiFetch<{ ok: boolean }>(`/api/zoom/meetings/${encodeURIComponent(meetingId)}`, {
+  deleteVirtualClassroom: (classroomId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/classrooms/${encodeURIComponent(classroomId)}`, {
       method: 'DELETE',
     }),
-  sendMeetingReminderNow: (meetingId: string) =>
-    apiFetch<{ meeting: ScheduledZoomMeeting; reminder: LessonReminder; studentsNotified: number }>(
-      `/api/zoom/meetings/${encodeURIComponent(meetingId)}/send-reminder`,
+  startVirtualClassroom: (classroomId: string) =>
+    apiFetch<{ classroom: VirtualClassroom }>(`/api/classrooms/${encodeURIComponent(classroomId)}/start`, {
+      method: 'POST',
+    }),
+  endVirtualClassroom: (classroomId: string) =>
+    apiFetch<{ classroom: VirtualClassroom }>(`/api/classrooms/${encodeURIComponent(classroomId)}/end`, {
+      method: 'POST',
+    }),
+  sendClassroomReminderNow: (classroomId: string) =>
+    apiFetch<{ classroom: VirtualClassroom; reminder: LessonReminder; studentsNotified: number }>(
+      `/api/classrooms/${encodeURIComponent(classroomId)}/send-reminder`,
       {
         method: 'POST',
       }
     ),
+  joinVirtualClassroomToken: (classroomId: string, joinMode: ClassroomJoinMode) =>
+    apiFetch<{
+      mode: 'livekit' | 'builtin_webrtc';
+      signalingTransport?: 'websocket' | 'http_relay';
+      token?: string;
+      wsUrl?: string;
+      signalingPath?: string;
+      httpSignalBasePath?: string;
+      iceServers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
+      roomName: string;
+      classroom: VirtualClassroom;
+      attendance: ClassroomAttendanceRecord;
+    }>(`/api/classrooms/${encodeURIComponent(classroomId)}/token`, {
+      method: 'POST',
+      body: JSON.stringify({ joinMode }),
+    }),
+  joinClassroomHttpSignal: (classroomId: string, joinMode: ClassroomJoinMode) =>
+    apiFetch<{ cursor: number; roomInit: Record<string, unknown> }>(
+      `/api/classrooms/${encodeURIComponent(classroomId)}/signal/join`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ joinMode }),
+      }
+    ),
+  sendClassroomHttpSignal: (classroomId: string, payload: Record<string, unknown>) =>
+    apiFetch<{ ok: boolean }>(`/api/classrooms/${encodeURIComponent(classroomId)}/signal/send`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  pollClassroomHttpSignals: (classroomId: string, cursor: number) =>
+    apiFetch<{ cursor: number; events: Record<string, unknown>[]; peerCount: number }>(
+      `/api/classrooms/${encodeURIComponent(classroomId)}/signal/poll?cursor=${encodeURIComponent(String(cursor))}`
+    ),
+  leaveClassroomHttpSignal: (classroomId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/classrooms/${encodeURIComponent(classroomId)}/signal/leave`, {
+      method: 'POST',
+    }),
+  leaveVirtualClassroom: (classroomId: string) =>
+    apiFetch<{ ok: boolean; attendance?: ClassroomAttendanceRecord }>(
+      `/api/classrooms/${encodeURIComponent(classroomId)}/leave`,
+      {
+        method: 'POST',
+      }
+    ),
+  toggleClassroomHand: (classroomId: string, raised: boolean) =>
+    apiFetch<{ classroom: VirtualClassroom }>(`/api/classrooms/${encodeURIComponent(classroomId)}/hand`, {
+      method: 'POST',
+      body: JSON.stringify({ raised }),
+    }),
+  moderateClassroom: (
+    classroomId: string,
+    body: {
+      action:
+        | 'mute'
+        | 'unmute'
+        | 'allow_speak'
+        | 'mute_all'
+        | 'disable_camera'
+        | 'allow_camera'
+        | 'admit'
+        | 'lower_hand'
+        | 'clear_hands'
+        | 'remove';
+      targetUserId?: string;
+    }
+  ) =>
+    apiFetch<{ classroom: VirtualClassroom }>(`/api/classrooms/${encodeURIComponent(classroomId)}/moderate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getClassroomAttendance: (classroomId: string) =>
+    apiFetch<{
+      attendance: ClassroomAttendanceRecord[];
+      eligibleStudents?: Array<{
+        id: string;
+        name: string;
+        email: string;
+        gradeLevel: string;
+        isAdmitted: boolean;
+        isRemoved: boolean;
+      }>;
+    }>(`/api/classrooms/${encodeURIComponent(classroomId)}/attendance`),
+  getClassroomMaterials: (classroomId: string) =>
+    apiFetch<{ materials: ClassroomMaterial[] }>(`/api/classrooms/${encodeURIComponent(classroomId)}/materials`),
+  uploadClassroomMaterial: (
+    classroomId: string,
+    body: {
+      title: string;
+      description?: string;
+      kind: ClassroomMaterial['kind'];
+      noteContent?: string;
+      fileName?: string;
+      mimeType?: string;
+      base64Data?: string;
+    }
+  ) =>
+    apiFetch<{ material: ClassroomMaterial }>(`/api/classrooms/${encodeURIComponent(classroomId)}/materials`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteClassroomMaterial: (classroomId: string, materialId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/classrooms/${encodeURIComponent(classroomId)}/materials/${encodeURIComponent(materialId)}`,
+      { method: 'DELETE' }
+    ),
+  downloadClassroomMaterialBlob: async (
+    classroomId: string,
+    materialId: string,
+    filename: string
+  ): Promise<void> => {
+    const headers = new Headers();
+    if (memoryToken) {
+      headers.set('Authorization', `Bearer ${memoryToken}`);
+    }
+    const res = await fetch(
+      `/api/classrooms/${encodeURIComponent(classroomId)}/materials/${encodeURIComponent(materialId)}/download`,
+      { headers }
+    );
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const parsed = (await res.json()) as { error?: string };
+        if (parsed?.error) msg = parsed.error;
+      } catch {
+        // ignore JSON parse error
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
+  },
+  getClassroomMessages: (classroomId: string) =>
+    apiFetch<{ messages: ClassroomChatMessage[] }>(`/api/classrooms/${encodeURIComponent(classroomId)}/messages`),
+  postClassroomMessage: (classroomId: string, text: string, kind: ClassroomChatMessage['kind'] = 'message') =>
+    apiFetch<{ message: ClassroomChatMessage }>(`/api/classrooms/${encodeURIComponent(classroomId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text, kind }),
+    }),
+  getAdminClassroomsMonitor: () =>
+    apiFetch<{
+      mediaStatus: ClassroomMediaStatus;
+      classrooms: Array<
+        VirtualClassroom & {
+          presentCount: number;
+          totalAttendanceCount: number;
+          materialsCount: number;
+          messagesCount: number;
+        }
+      >;
+      recentAttendance: ClassroomAttendanceRecord[];
+    }>('/api/admin/classrooms/monitor'),
 
   getReminders: () => apiFetch<{ reminders: LessonReminder[] }>('/api/reminders'),
   markReminderRead: (reminderId: string) =>

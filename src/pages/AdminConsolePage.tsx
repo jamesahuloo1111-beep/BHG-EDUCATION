@@ -14,23 +14,25 @@ import {
   Copy,
   Download,
   Edit3,
-  ExternalLink,
   FileText,
   GraduationCap,
+  Headphones,
   KeyRound,
   Lock,
   LogOut,
   Mail,
   Mic,
   Phone,
+  Play,
   Plus,
+  Radio,
   Search,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
   Trash2,
-  Unlink,
   UserCheck,
   Users,
   Video,
@@ -63,6 +65,8 @@ import type {
   AdmissionRequest,
   AdmissionStatus,
   AssignmentSubmission,
+  ClassroomAttendanceRecord,
+  ClassroomMediaStatus,
   Course,
   CourseCategory,
   ExamDate,
@@ -78,18 +82,17 @@ import type {
   RoutineActivityType,
   RoutineDay,
   RoutineSlot,
-  ScheduledZoomMeeting,
   ShsProgramme,
   TeacherApplication,
   TeacherAssignedSubject,
-  ZoomConnectionStatus,
+  VirtualClassroom,
 } from '../types/lms';
 
 type ConsoleTab =
   | 'access'
   | 'directory'
   | 'teacher_apps'
-  | 'ai_zoom'
+  | 'classrooms'
   | 'courses'
   | 'live'
   | 'routine'
@@ -103,12 +106,10 @@ export const AdminConsolePage: React.FC = () => {
   const isAdmin = user?.role === 'admin';
   const [tab, setTab] = useState<ConsoleTab>(() => {
     const requestedTab = searchParams.get('tab') as ConsoleTab | null;
-    if (
-      requestedTab &&
-      ['access', 'directory', 'teacher_apps', 'ai_zoom', 'courses', 'live', 'routine', 'exams', 'admissions', 'grading'].includes(
-        requestedTab
-      )
-    ) {
+    const allowedTabs: ConsoleTab[] = isAdmin
+      ? ['access', 'directory', 'teacher_apps', 'classrooms', 'courses', 'live', 'routine', 'exams', 'admissions', 'grading']
+      : ['courses', 'live', 'routine', 'grading'];
+    if (requestedTab && allowedTabs.includes(requestedTab)) {
       return requestedTab;
     }
     return isAdmin ? 'access' : 'courses';
@@ -186,11 +187,25 @@ export const AdminConsolePage: React.FC = () => {
   const [routineTitle, setRoutineTitle] = useState('');
   const [routineLmsPath, setRoutineLmsPath] = useState('/courses');
 
-  // Schedule & Reminders State (Real Zoom OAuth + Scheduled Meetings)
-  const [zoomStatus, setZoomStatus] = useState<ZoomConnectionStatus | null>(null);
-  const [scheduledMeetings, setScheduledMeetings] = useState<ScheduledZoomMeeting[]>([]);
+  // B.H.G Virtual Classrooms, Monitor & Reminders State
+  const [mediaStatus, setMediaStatus] = useState<ClassroomMediaStatus | null>(null);
+  const [virtualClassrooms, setVirtualClassrooms] = useState<VirtualClassroom[]>([]);
+  const [classroomMonitor, setClassroomMonitor] = useState<{
+    classrooms: Array<
+      VirtualClassroom & {
+        activeParticipants: number;
+        totalAttendanceRecords: number;
+        materialsCount: number;
+        messagesCount: number;
+      }
+    >;
+    liveCount: number;
+    scheduledCount: number;
+    endedCount: number;
+    recentAttendance: ClassroomAttendanceRecord[];
+  } | null>(null);
   const [showScheduleForm, setShowScheduleForm] = useState(false);
-  const [editingMeetingId, setEditingMeetingId] = useState<string | null>(null);
+  const [editingClassroomId, setEditingClassroomId] = useState<string | null>(null);
   const [scheduleLevel, setScheduleLevel] = useState<LevelTrack>('Upper Primary');
   const [scheduleClass, setScheduleClass] = useState<string>(LEVEL_META['Upper Primary'].classes[0]);
   const [scheduleCategory, setScheduleCategory] = useState<AcademicCategoryKey>('upper_primary_all');
@@ -203,17 +218,19 @@ export const AdminConsolePage: React.FC = () => {
   const [scheduleTime, setScheduleTime] = useState('16:30');
   const [scheduleDuration, setScheduleDuration] = useState(60);
   const [scheduleReminderLead, setScheduleReminderLead] = useState<ReminderLeadMinutes>(15);
+  const [scheduleAllowAudioOnly, setScheduleAllowAudioOnly] = useState(true);
   const [scheduleSubmitting, setScheduleSubmitting] = useState(false);
-  const [confirmDeleteMeetingId, setConfirmDeleteMeetingId] = useState<string | null>(null);
-  const [deletingMeetingId, setDeletingMeetingId] = useState<string | null>(null);
-  const [connectingZoom, setConnectingZoom] = useState(false);
+  const [confirmDeleteClassroomId, setConfirmDeleteClassroomId] = useState<string | null>(null);
+  const [deletingClassroomId, setDeletingClassroomId] = useState<string | null>(null);
+  const [togglingClassroomId, setTogglingClassroomId] = useState<string | null>(null);
+  const [sendingClassroomReminderId, setSendingClassroomReminderId] = useState<string | null>(null);
   const [showAiAssistant, setShowAiAssistant] = useState(false);
   const [desktopAlertsEnabled, setDesktopAlertsEnabled] = useState(
     typeof Notification !== 'undefined' && Notification.permission === 'granted'
   );
   const notifiedReminderIdsRef = useRef<Set<string>>(new Set());
 
-  // AI Zoom & Reminder State
+  // AI Classroom & Reminder State
   const [reminders, setReminders] = useState<LessonReminder[]>([]);
   const [aiCommand, setAiCommand] = useState('');
   const [aiFilterCourseId, setAiFilterCourseId] = useState('');
@@ -229,10 +246,9 @@ export const AdminConsolePage: React.FC = () => {
       level: LevelTrack;
       lessonId: string;
       lessonTitle: string;
-      zoomLink: string;
-      zoomMeetingId: string;
-      zoomPasscode: string;
-      zoomScheduledAt: string;
+      classroomId: string;
+      classroomJoinPath: string;
+      classroomScheduledAt: string;
     }[];
     recipientsNotified: number;
   } | null>(null);
@@ -285,27 +301,47 @@ export const AdminConsolePage: React.FC = () => {
 
   const loadAll = async () => {
     try {
-      const [cRes, lRes, aRes, asgRes, ovRes, exRes, rtnRes, remRes, zStatRes, zMtgRes, stRes, payRes, tAppRes, pwRes] =
-        await Promise.all([
-          api.getCourses(),
-          api.getLiveSessions(),
-          api.getAllAdmissions(),
-          api.getAssignments(),
-          api.getAdminOverview(),
-          api.getExamDates(),
-          api.getRoutine(),
-          api.getReminders(),
-          api.getZoomStatus().catch(() => ({ status: null })),
-          api.getScheduledMeetings().catch(() => ({ meetings: [] as ScheduledZoomMeeting[] })),
-          user?.role === 'admin' ? api.getAdminStudents() : Promise.resolve({ students: [] as PublicUser[] }),
-          user?.role === 'admin' ? api.getAdminPayments() : Promise.resolve({ payments: [] as PaymentTransaction[] }),
-          user?.role === 'admin'
-            ? api.getAdminTeacherApplications()
-            : Promise.resolve({ applications: [] as TeacherApplication[], teachers: [] as PublicUser[] }),
-          user?.role === 'admin'
-            ? api.getAdminPasswordResets().catch(() => ({ requests: [] as PublicPasswordResetRequest[] }))
-            : Promise.resolve({ requests: [] as PublicPasswordResetRequest[] }),
-        ]);
+      const [
+        cRes,
+        lRes,
+        aRes,
+        asgRes,
+        ovRes,
+        exRes,
+        rtnRes,
+        remRes,
+        mStatRes,
+        clsRes,
+        monRes,
+        stRes,
+        payRes,
+        tAppRes,
+        pwRes,
+      ] = await Promise.all([
+        api.getCourses(),
+        api.getLiveSessions(),
+        user?.role === 'admin'
+          ? api.getAllAdmissions()
+          : Promise.resolve({ admissions: [] as AdmissionRequest[] }),
+        api.getAssignments(),
+        user?.role === 'admin'
+          ? api.getAdminOverview()
+          : Promise.resolve({ students: [] as PublicUser[], stats: null }),
+        api.getExamDates(),
+        api.getRoutine(),
+        api.getReminders(),
+        api.getClassroomMediaStatus().catch(() => null),
+        api.getVirtualClassrooms().catch(() => ({ classrooms: [] as VirtualClassroom[] })),
+        user?.role === 'admin' ? api.getAdminClassroomsMonitor().catch(() => null) : Promise.resolve(null),
+        user?.role === 'admin' ? api.getAdminStudents() : Promise.resolve({ students: [] as PublicUser[] }),
+        user?.role === 'admin' ? api.getAdminPayments() : Promise.resolve({ payments: [] as PaymentTransaction[] }),
+        user?.role === 'admin'
+          ? api.getAdminTeacherApplications()
+          : Promise.resolve({ applications: [] as TeacherApplication[], teachers: [] as PublicUser[] }),
+        user?.role === 'admin'
+          ? api.getAdminPasswordResets().catch(() => ({ requests: [] as PublicPasswordResetRequest[] }))
+          : Promise.resolve({ requests: [] as PublicPasswordResetRequest[] }),
+      ]);
       const loadedCourses = Array.isArray(cRes?.courses) ? cRes.courses : [];
       setCourses(loadedCourses);
       const staffScopedCourses =
@@ -329,8 +365,9 @@ export const AdminConsolePage: React.FC = () => {
       setExamDates(Array.isArray(exRes?.examDates) ? exRes.examDates : []);
       setRoutineSlots(Array.isArray(rtnRes?.routineSlots) ? rtnRes.routineSlots : []);
       setReminders(Array.isArray(remRes?.reminders) ? remRes.reminders : []);
-      if (zStatRes?.status) setZoomStatus(zStatRes.status);
-      setScheduledMeetings(Array.isArray(zMtgRes?.meetings) ? zMtgRes.meetings : []);
+      if (mStatRes) setMediaStatus(mStatRes);
+      setVirtualClassrooms(Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []);
+      if (monRes) setClassroomMonitor(monRes);
       if (user?.role === 'admin') {
         setStudentAccounts(Array.isArray(stRes?.students) ? stRes.students : []);
         setAdminPayments(Array.isArray(payRes?.payments) ? payRes.payments : []);
@@ -346,12 +383,11 @@ export const AdminConsolePage: React.FC = () => {
   useEffect(() => {
     if (isVerifiedAccess) {
       const requestedTab = searchParams.get('tab') as ConsoleTab | null;
-      if (
-        requestedTab &&
-        ['access', 'directory', 'teacher_apps', 'ai_zoom', 'courses', 'live', 'routine', 'exams', 'admissions', 'grading'].includes(
-          requestedTab
-        )
-      ) {
+      const allowedTabs: ConsoleTab[] =
+        user?.role === 'admin'
+          ? ['access', 'directory', 'teacher_apps', 'classrooms', 'courses', 'live', 'routine', 'exams', 'admissions', 'grading']
+          : ['courses', 'live', 'routine', 'grading'];
+      if (requestedTab && allowedTabs.includes(requestedTab)) {
         setTab(requestedTab);
       } else if (user?.role === 'admin') {
         setTab('access');
@@ -363,33 +399,16 @@ export const AdminConsolePage: React.FC = () => {
   }, [isVerifiedAccess, user?.role, searchParams]);
 
   useEffect(() => {
-    const handleOAuthMessage = (event: MessageEvent) => {
-      const originAllowed =
-        event.origin === window.location.origin ||
-        event.origin.endsWith('.run.app') ||
-        event.origin.includes('localhost');
-      if (!originAllowed || !event.data || typeof event.data !== 'object') return;
-      if (event.data.type === 'ZOOM_OAUTH_SUCCESS') {
-        setNotice(
-          `Zoom account connected${event.data.accountEmail ? ` (${event.data.accountEmail})` : ''}. You can now create real Zoom meetings.`
-        );
-        setError('');
-        loadAll();
-      } else if (event.data.type === 'ZOOM_OAUTH_ERROR') {
-        setError(typeof event.data.error === 'string' ? event.data.error : 'Zoom OAuth authorization failed.');
-      }
-    };
-    window.addEventListener('message', handleOAuthMessage);
-    return () => window.removeEventListener('message', handleOAuthMessage);
-  }, []);
-
-  useEffect(() => {
     if (!isVerifiedAccess) return;
     const timer = window.setInterval(async () => {
       try {
-        const [remRes, mtgRes] = await Promise.all([api.getReminders(), api.getScheduledMeetings()]);
+        const [remRes, clsRes, monRes] = await Promise.all([
+          api.getReminders(),
+          api.getVirtualClassrooms(),
+          user?.role === 'admin' ? api.getAdminClassroomsMonitor().catch(() => null) : Promise.resolve(null),
+        ]);
         const nextReminders = Array.isArray(remRes?.reminders) ? remRes.reminders : [];
-        const nextMeetings = Array.isArray(mtgRes?.meetings) ? mtgRes.meetings : [];
+        const nextClassrooms = Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : [];
 
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           for (const rem of nextReminders) {
@@ -397,21 +416,22 @@ export const AdminConsolePage: React.FC = () => {
               notifiedReminderIdsRef.current.add(rem.id);
               const ageMs = rem.deliveredAt ? Date.now() - Date.parse(rem.deliveredAt) : 0;
               if (ageMs >= 0 && ageMs < 60_000) {
-                new Notification(`B.H.G Zoom Class Reminder: ${rem.subject}`, {
-                  body: `${rem.lessonTitle} — ${rem.scheduledTime}. Join: ${rem.zoomLink}`,
+                new Notification(`B.H.G Virtual Classroom Reminder: ${rem.subject}`, {
+                  body: `${rem.lessonTitle} — ${rem.scheduledTime}`,
                 });
               }
             }
           }
         }
         setReminders(nextReminders);
-        setScheduledMeetings(nextMeetings);
+        setVirtualClassrooms(nextClassrooms);
+        if (monRes) setClassroomMonitor(monRes);
       } catch {
         // silent background poll
       }
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, [isVerifiedAccess]);
+  }, [isVerifiedAccess, user?.role]);
 
   useEffect(() => {
     return () => {
@@ -463,7 +483,7 @@ export const AdminConsolePage: React.FC = () => {
                 'Your verified teacher privileges are currently suspended by B.H.G Administration.'
               : teacherStatus === 'Rejected'
                 ? 'Your teacher application was not approved. Restricted BHG teaching tools remain disabled for this account.'
-                : 'Your teacher account status is Pending Verification. Restricted teaching tools (lesson publishing, Zoom scheduling, uploads, and class management) remain locked until B.H.G Administration verifies your application.'}
+                : 'Your teacher account status is Pending Verification. Restricted teaching tools (lesson publishing, virtual classroom scheduling, uploads, and class management) remain locked until B.H.G Administration verifies your application.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <Link
@@ -756,7 +776,7 @@ export const AdminConsolePage: React.FC = () => {
     setError('');
     setAiLoading(true);
     try {
-      const res = await api.runAdminAiZoomCommand({
+      const res = await api.runAdminAiClassroomCommand({
         command: trimmed,
         courseId: aiFilterCourseId || undefined,
       });
@@ -764,7 +784,7 @@ export const AdminConsolePage: React.FC = () => {
       const newReminders = Array.isArray(res?.reminders) ? res.reminders : [];
       const notifiedCount = typeof res?.recipientsNotified === 'number' ? res.recipientsNotified : 0;
       setAiResult({
-        summary: res?.summary || 'AI Zoom schedule run completed.',
+        summary: res?.summary || 'AI Virtual Classroom schedule run completed.',
         updatedLessons,
         recipientsNotified: notifiedCount,
       });
@@ -772,17 +792,17 @@ export const AdminConsolePage: React.FC = () => {
         setReminders((prev) => [...newReminders, ...(Array.isArray(prev) ? prev : [])]);
       }
       setNotice(
-        `AI created ${updatedLessons.length} Zoom meeting link(s) from the timetable/courses and dispatched reminders to ${notifiedCount} registered account(s).`
+        `AI created ${updatedLessons.length} B.H.G Virtual Classroom(s) from the timetable/courses and dispatched reminders to ${notifiedCount} registered account(s).`
       );
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to execute AI Zoom command.');
+      setError(err instanceof Error ? err.message : 'Unable to execute AI Classroom command.');
     } finally {
       setAiLoading(false);
     }
   };
 
-  const handleRunAiZoomCommand = async (e: React.FormEvent) => {
+  const handleRunAiClassroomCommand = async (e: React.FormEvent) => {
     e.preventDefault();
     await executeAiCommandText(aiCommand);
   };
@@ -790,8 +810,8 @@ export const AdminConsolePage: React.FC = () => {
   const handleTriggerTimetableDay = async (dayLabel: 'Today' | RoutineDay) => {
     const prompt =
       dayLabel === 'Today'
-        ? "Generate Zoom meeting links and send reminders to teachers and enrolled students for all subjects on today's weekly timetable."
-        : `Generate Zoom meeting links and send reminders to assigned teachers and enrolled students for all subjects scheduled on ${dayLabel} in the weekly timetable.`;
+        ? "Create B.H.G Virtual Classrooms and send reminders to teachers and enrolled students for all subjects on today's weekly timetable."
+        : `Create B.H.G Virtual Classrooms and send reminders to assigned teachers and enrolled students for all subjects scheduled on ${dayLabel} in the weekly timetable.`;
     await executeAiCommandText(prompt);
   };
 
@@ -872,7 +892,7 @@ export const AdminConsolePage: React.FC = () => {
         setVoiceTranscribing(true);
         try {
           const audioBase64 = await blobToBase64(audioBlob);
-          const res = await api.runAdminAiZoomVoice({
+          const res = await api.runAdminAiClassroomVoice({
             audioBase64,
             mimeType,
             courseId: aiFilterCourseId || undefined,
@@ -884,7 +904,7 @@ export const AdminConsolePage: React.FC = () => {
           const voiceNotified = typeof res?.recipientsNotified === 'number' ? res.recipientsNotified : 0;
           if (res?.executed) {
             setAiResult({
-              summary: res.summary || 'Zoom links generated from voice command.',
+              summary: res.summary || 'B.H.G Virtual Classrooms created from voice command.',
               updatedLessons: voiceLessons,
               recipientsNotified: voiceNotified,
             });
@@ -892,7 +912,7 @@ export const AdminConsolePage: React.FC = () => {
               setReminders((prev) => [...voiceReminders, ...(Array.isArray(prev) ? prev : [])]);
             }
             setNotice(
-              `Voice command heard: "${res.transcript}" — Created ${voiceLessons.length} Zoom link(s) and notified ${voiceNotified} account(s).`
+              `Voice command heard: "${res.transcript}" — Created ${voiceLessons.length} Virtual Classroom(s) and notified ${voiceNotified} account(s).`
             );
             await loadAll();
           } else {
@@ -1036,7 +1056,7 @@ export const AdminConsolePage: React.FC = () => {
   };
 
   const resetScheduleForm = () => {
-    setEditingMeetingId(null);
+    setEditingClassroomId(null);
     setScheduleLevel('Upper Primary');
     setScheduleClass(LEVEL_META['Upper Primary'].classes[0]);
     setScheduleCategory('upper_primary_all');
@@ -1049,6 +1069,7 @@ export const AdminConsolePage: React.FC = () => {
     setScheduleTime('16:30');
     setScheduleDuration(60);
     setScheduleReminderLead(15);
+    setScheduleAllowAudioOnly(true);
   };
 
   const handleOpenNewScheduleForm = () => {
@@ -1058,66 +1079,30 @@ export const AdminConsolePage: React.FC = () => {
     setNotice('');
   };
 
-  const handleOpenEditScheduleForm = (meeting: ScheduledZoomMeeting) => {
-    const inferredCat = inferCategoryKeyForMeeting({ level: meeting.level, category: meeting.category });
-    const inferredProg = inferProgrammeKey(meeting.programme);
+  const handleOpenEditScheduleForm = (cls: VirtualClassroom) => {
+    const inferredCat = inferCategoryKeyForMeeting({ level: cls.level, category: cls.category });
+    const inferredProg = inferProgrammeKey(cls.programme);
     const inferredBizOpt: BusinessOptionKey =
-      meeting.businessOption === 'Accounting Option' || meeting.businessOption === 'Secretarial Option'
-        ? meeting.businessOption
+      cls.businessOption === 'Accounting Option' || cls.businessOption === 'Secretarial Option'
+        ? cls.businessOption
         : 'All Business Subjects';
-    setEditingMeetingId(meeting.id);
-    setScheduleLevel(meeting.level);
-    setScheduleClass(meeting.className || LEVEL_META[meeting.level].classes[0]);
+    setEditingClassroomId(cls.id);
+    setScheduleLevel(cls.level);
+    setScheduleClass(cls.className || LEVEL_META[cls.level].classes[0]);
     setScheduleCategory(inferredCat);
     setScheduleProgramme(inferredProg);
     setScheduleBusinessOption(inferredBizOpt);
-    setScheduleSubjectName(meeting.subjectName);
-    setScheduleCourseId(meeting.courseId);
-    setScheduleTopic(meeting.topic);
-    setScheduleDate(meeting.date);
-    setScheduleTime(meeting.time);
-    setScheduleDuration(meeting.durationMinutes);
-    setScheduleReminderLead(meeting.reminderLeadMinutes);
+    setScheduleSubjectName(cls.subjectName);
+    setScheduleCourseId(cls.courseId);
+    setScheduleTopic(cls.topic);
+    setScheduleDate(cls.date);
+    setScheduleTime(cls.time);
+    setScheduleDuration(cls.durationMinutes);
+    setScheduleReminderLead(cls.reminderLeadMinutes);
+    setScheduleAllowAudioOnly(cls.allowAudioOnly);
     setShowScheduleForm(true);
     setError('');
     setNotice('');
-  };
-
-  const handleConnectZoomOAuth = async () => {
-    setError('');
-    setNotice('');
-    setConnectingZoom(true);
-    try {
-      const res = await api.getZoomOAuthUrl();
-      const width = 620;
-      const height = 700;
-      const left = window.screenX + Math.max(0, (window.outerWidth - width) / 2);
-      const top = window.screenY + Math.max(0, (window.outerHeight - height) / 2);
-      const popup = window.open(
-        res.url,
-        'bhg-zoom-oauth',
-        `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
-      );
-      if (!popup) {
-        setError('Popup window was blocked by your browser. Please allow popups for this site and click Connect Zoom Account again.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start Zoom OAuth connection.');
-    } finally {
-      setConnectingZoom(false);
-    }
-  };
-
-  const handleDisconnectZoom = async () => {
-    setError('');
-    setNotice('');
-    try {
-      const res = await api.disconnectZoom();
-      setZoomStatus(res.status);
-      setNotice('Zoom OAuth account disconnected.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to disconnect Zoom account.');
-    }
   };
 
   const handleEnableDesktopAlerts = async () => {
@@ -1129,14 +1114,14 @@ export const AdminConsolePage: React.FC = () => {
       const permission = await Notification.requestPermission();
       setDesktopAlertsEnabled(permission === 'granted');
       if (permission === 'granted') {
-        setNotice('Desktop alerts enabled. Scheduled Zoom reminders will also alert your browser when due.');
+        setNotice('Desktop alerts enabled. Scheduled B.H.G Virtual Classroom reminders will alert your browser when due.');
       }
     } catch {
       setError('Unable to enable browser notifications.');
     }
   };
 
-  const handleSubmitScheduledMeeting = async (e: React.FormEvent) => {
+  const handleSubmitVirtualClassroom = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
@@ -1169,8 +1154,8 @@ export const AdminConsolePage: React.FC = () => {
 
     setScheduleSubmitting(true);
     try {
-      if (editingMeetingId) {
-        const res = await api.updateScheduledMeeting(editingMeetingId, {
+      if (editingClassroomId) {
+        const res = await api.updateVirtualClassroom(editingClassroomId, {
           courseId: scheduleCourseId,
           subjectName: scheduleSubjectName,
           className: scheduleClass,
@@ -1182,18 +1167,21 @@ export const AdminConsolePage: React.FC = () => {
           time: scheduleTime,
           durationMinutes: scheduleDuration,
           reminderLeadMinutes: scheduleReminderLead,
+          allowAudioOnly: scheduleAllowAudioOnly,
         });
-        setScheduledMeetings((prev) =>
+        setVirtualClassrooms((prev) =>
           prev
-            .map((m) => (m.id === res.meeting.id ? res.meeting : m))
+            .map((c) => (c.id === res.classroom.id ? res.classroom : c))
             .sort((a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime())
         );
         if (res.reminder) {
           setReminders((prev) => prev.map((r) => (r.id === res.reminder!.id ? res.reminder! : r)));
         }
-        setNotice(`Updated schedule for "${res.meeting.topic}" (${formatGhanaDateTime(res.meeting.startTimeIso)}).`);
+        setNotice(
+          `Updated B.H.G Virtual Classroom "${res.classroom.topic}" (${formatGhanaDateTime(res.classroom.startTimeIso)}).`
+        );
       } else {
-        const res = await api.createScheduledMeeting({
+        const res = await api.createVirtualClassroom({
           courseId: scheduleCourseId,
           subjectName: scheduleSubjectName,
           className: scheduleClass,
@@ -1205,9 +1193,10 @@ export const AdminConsolePage: React.FC = () => {
           time: scheduleTime,
           durationMinutes: scheduleDuration,
           reminderLeadMinutes: scheduleReminderLead,
+          allowAudioOnly: scheduleAllowAudioOnly,
         });
-        setScheduledMeetings((prev) =>
-          [...prev, res.meeting].sort(
+        setVirtualClassrooms((prev) =>
+          [...prev, res.classroom].sort(
             (a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime()
           )
         );
@@ -1215,36 +1204,86 @@ export const AdminConsolePage: React.FC = () => {
           setReminders((prev) => [res.reminder, ...(Array.isArray(prev) ? prev : [])]);
         }
         setNotice(
-          `Created Zoom meeting "${res.meeting.topic}" for ${res.meeting.subjectName} (${res.meeting.className || res.meeting.level}) — ${formatGhanaDateTime(res.meeting.startTimeIso)}. Reminder set: ${formatReminderLeadLabel(res.meeting.reminderLeadMinutes)}.`
+          `Created B.H.G Virtual Classroom "${res.classroom.topic}" for ${res.classroom.subjectName} (${res.classroom.className || res.classroom.level}) — ${formatGhanaDateTime(res.classroom.startTimeIso)}. Reminder set: ${formatReminderLeadLabel(res.classroom.reminderLeadMinutes)}.`
         );
       }
       setShowScheduleForm(false);
       resetScheduleForm();
+      if (isAdmin) {
+        api.getAdminClassroomsMonitor().then(setClassroomMonitor).catch(() => {});
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save scheduled Zoom meeting.');
+      setError(err instanceof Error ? err.message : 'Unable to save B.H.G Virtual Classroom.');
     } finally {
       setScheduleSubmitting(false);
     }
   };
 
-  const handleDeleteScheduledMeeting = async (meetingId: string) => {
+  const handleToggleClassroomLive = async (cls: VirtualClassroom) => {
     setError('');
     setNotice('');
-    setDeletingMeetingId(meetingId);
+    setTogglingClassroomId(cls.id);
     try {
-      await api.deleteScheduledMeeting(meetingId);
-      setScheduledMeetings((prev) => prev.filter((m) => m.id !== meetingId));
-      setReminders((prev) => prev.filter((r) => r.scheduledMeetingId !== meetingId));
-      setConfirmDeleteMeetingId(null);
-      if (editingMeetingId === meetingId) {
+      const res =
+        cls.status === 'live'
+          ? await api.endVirtualClassroom(cls.id)
+          : await api.startVirtualClassroom(cls.id);
+      setVirtualClassrooms((prev) => prev.map((c) => (c.id === res.classroom.id ? res.classroom : c)));
+      setNotice(
+        res.classroom.status === 'live'
+          ? `Started live classroom "${res.classroom.topic}".`
+          : `Ended live classroom "${res.classroom.topic}".`
+      );
+      if (isAdmin) {
+        api.getAdminClassroomsMonitor().then(setClassroomMonitor).catch(() => {});
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update classroom status.');
+    } finally {
+      setTogglingClassroomId(null);
+    }
+  };
+
+  const handleSendClassroomReminderNow = async (classroomId: string) => {
+    setError('');
+    setNotice('');
+    setSendingClassroomReminderId(classroomId);
+    try {
+      const res = await api.sendClassroomReminderNow(classroomId);
+      setVirtualClassrooms((prev) => prev.map((c) => (c.id === res.classroom.id ? res.classroom : c)));
+      setReminders((prev) => {
+        const exists = prev.some((r) => r.id === res.reminder.id);
+        return exists ? prev.map((r) => (r.id === res.reminder.id ? res.reminder : r)) : [res.reminder, ...prev];
+      });
+      setNotice(`Reminder dispatched to ${res.studentsNotified} eligible student(s) for ${res.classroom.subjectName}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send classroom reminder.');
+    } finally {
+      setSendingClassroomReminderId(null);
+    }
+  };
+
+  const handleDeleteVirtualClassroom = async (classroomId: string) => {
+    setError('');
+    setNotice('');
+    setDeletingClassroomId(classroomId);
+    try {
+      await api.deleteVirtualClassroom(classroomId);
+      setVirtualClassrooms((prev) => prev.filter((c) => c.id !== classroomId));
+      setReminders((prev) => prev.filter((r) => r.classroomId !== classroomId));
+      setConfirmDeleteClassroomId(null);
+      if (editingClassroomId === classroomId) {
         setShowScheduleForm(false);
         resetScheduleForm();
       }
-      setNotice('Scheduled Zoom meeting deleted.');
+      setNotice('Scheduled B.H.G Virtual Classroom deleted.');
+      if (isAdmin) {
+        api.getAdminClassroomsMonitor().then(setClassroomMonitor).catch(() => {});
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete Zoom meeting.');
+      setError(err instanceof Error ? err.message : 'Unable to delete virtual classroom.');
     } finally {
-      setDeletingMeetingId(null);
+      setDeletingClassroomId(null);
     }
   };
 
@@ -1294,12 +1333,20 @@ export const AdminConsolePage: React.FC = () => {
 
         {/* Summary Stats */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Active Courses', value: courses.length },
-            { label: 'Registered Accounts', value: stats.totalUsers },
-            { label: 'Pending Admissions', value: admissions.filter((a) => a.status === 'pending_review').length },
-            { label: 'Assignments to Grade', value: assignments.filter((a) => a.status === 'submitted').length },
-          ].map((s) => (
+          {(isAdmin
+            ? [
+                { label: 'Active Courses', value: courses.length },
+                { label: 'Registered Accounts', value: stats.totalUsers },
+                { label: 'Pending Admissions', value: admissions.filter((a) => a.status === 'pending_review').length },
+                { label: 'Virtual Classrooms', value: virtualClassrooms.length },
+              ]
+            : [
+                { label: 'Assigned Courses', value: courses.length },
+                { label: 'Scheduled Classrooms', value: virtualClassrooms.length },
+                { label: 'Live Sessions', value: sessions.length },
+                { label: 'Assignments to Grade', value: assignments.filter((a) => a.status === 'submitted').length },
+              ]
+          ).map((s) => (
             <div key={s.label} className="bg-white rounded-xl border border-brand-navy/10 p-5">
               <p className="text-xs text-brand-navy/60 font-medium">{s.label}</p>
               <p className="font-serif text-3xl font-bold text-brand-navy mt-1 tabular-nums">{s.value}</p>
@@ -1314,18 +1361,18 @@ export const AdminConsolePage: React.FC = () => {
         )}
         {error && <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>}
 
-        {/* Teacher Timetable Zoom Classes & Lesson Reminders Banner */}
-        {!isAdmin && (reminders.length > 0 || routineSlots.some((s) => Boolean(s.zoomLink))) && (
+        {/* Teacher Timetable Virtual Classes & Lesson Reminders Banner */}
+        {!isAdmin && (reminders.length > 0 || routineSlots.some((s) => Boolean(s.classroomJoinPath))) && (
           <div className="bg-white rounded-xl border border-brand-gold/40 p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Bell className="w-5 h-5 text-brand-gold" />
                 <div>
                   <h2 className="font-serif text-lg font-bold text-brand-navy">
-                    Scheduled Timetable Zoom Classes &amp; Reminders
+                    Scheduled B.H.G Virtual Classrooms &amp; Reminders
                   </h2>
                   <p className="text-xs text-brand-navy/65">
-                    Zoom links, meeting times, and reminders scheduled by Administration for your teaching subjects.
+                    Virtual classroom rooms, times, and reminders scheduled for your teaching subjects.
                   </p>
                 </div>
               </div>
@@ -1334,14 +1381,14 @@ export const AdminConsolePage: React.FC = () => {
               </span>
             </div>
 
-            {routineSlots.some((s) => s.zoomLink && s.zoomLink.startsWith('https://')) && (
+            {routineSlots.some((s) => Boolean(s.classroomJoinPath)) && (
               <div className="space-y-2">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/60">
-                  Timetable Zoom Links Ready to Launch
+                  Timetable Virtual Classrooms Ready to Launch
                 </p>
                 <div className="grid md:grid-cols-3 gap-3">
                   {routineSlots
-                    .filter((s) => s.zoomLink && s.zoomLink.startsWith('https://'))
+                    .filter((s) => Boolean(s.classroomJoinPath))
                     .map((slot) => (
                       <div
                         key={slot.id}
@@ -1352,17 +1399,12 @@ export const AdminConsolePage: React.FC = () => {
                         </p>
                         <p className="font-semibold text-xs text-brand-navy">{slot.subject}</p>
                         <p className="text-xs text-brand-navy/70 line-clamp-2">{slot.title}</p>
-                        <p className="text-[11px] font-mono text-brand-navy/70 tabular-nums">
-                          ID: {slot.zoomMeetingId} · Pass: {slot.zoomPasscode}
-                        </p>
-                        <a
-                          href={slot.zoomLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <Link
+                          to={slot.classroomJoinPath || '/classroom'}
                           className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
                         >
-                          <ExternalLink className="w-3 h-3" /> Start Zoom Class
-                        </a>
+                          <Video className="w-3 h-3" /> Enter Virtual Classroom
+                        </Link>
                       </div>
                     ))}
                 </div>
@@ -1373,7 +1415,10 @@ export const AdminConsolePage: React.FC = () => {
               <div className="grid md:grid-cols-2 gap-4">
                 {reminders.slice(0, 6).map((rem) => {
                   const isRead = rem.readByUserIds.includes(user.id);
-                  const safeZoomHref = rem.zoomLink.startsWith('https://') ? rem.zoomLink : '';
+                  const roomHref =
+                    rem.classroomJoinPath ||
+                    (rem.classroomId ? `/classroom?room=${encodeURIComponent(rem.classroomId)}` : '/classroom');
+                  const fullRoomUrl = `${window.location.origin}${roomHref}`;
                   return (
                     <div
                       key={rem.id}
@@ -1406,30 +1451,23 @@ export const AdminConsolePage: React.FC = () => {
                       <p className="text-xs text-brand-navy/80 leading-relaxed">{rem.teacherReminderMessage}</p>
                       <div className="text-xs font-mono text-brand-navy/70 tabular-nums space-y-0.5">
                         <p>Time: {rem.scheduledTime}</p>
-                        <p>
-                          Meeting ID: {rem.zoomMeetingId} · Passcode: {rem.zoomPasscode}
-                        </p>
                       </div>
-                      {safeZoomHref && (
-                        <div className="flex flex-wrap items-center gap-3 pt-1">
-                          <a
-                            href={safeZoomHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" /> Start Zoom Class
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyText(rem.id, rem.zoomLink)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:text-brand-gold"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                            {copiedId === rem.id ? 'Copied!' : 'Copy Link'}
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <Link
+                          to={roomHref}
+                          className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                        >
+                          <Video className="w-3.5 h-3.5" /> Enter Virtual Classroom
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(rem.id, fullRoomUrl)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:text-brand-gold"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          {copiedId === rem.id ? 'Copied!' : 'Copy Link'}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -1463,13 +1501,13 @@ export const AdminConsolePage: React.FC = () => {
                     } as const,
                   ]
                 : []),
-              ...(isAdmin ? [{ id: 'ai_zoom', label: 'Schedule & Reminders', icon: Video } as const] : []),
+              ...(isAdmin ? [{ id: 'classrooms', label: 'Virtual Classrooms & Monitor', icon: Video } as const] : []),
               { id: 'courses', label: 'Courses & Lessons', icon: BookOpen },
               { id: 'live', label: 'Live Classes', icon: Video },
               { id: 'routine', label: 'Weekly LMS Routine', icon: Calendar },
-              { id: 'exams', label: 'Exam Dates', icon: Calendar },
-              { id: 'admissions', label: 'Admissions Queue', icon: GraduationCap },
-              { id: 'grading', label: 'Grading & Accounts', icon: ClipboardCheck },
+              ...(isAdmin ? [{ id: 'exams', label: 'Exam Dates', icon: Calendar } as const] : []),
+              ...(isAdmin ? [{ id: 'admissions', label: 'Admissions Queue', icon: GraduationCap } as const] : []),
+              { id: 'grading', label: isAdmin ? 'Grading & Accounts' : 'Grading', icon: ClipboardCheck },
             ] as const
           ).map((t) => (
             <button
@@ -2306,7 +2344,7 @@ export const AdminConsolePage: React.FC = () => {
                                     }))
                                   }
                                   placeholder="Package Ref #"
-                                  className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white text-xs w-40"
+                                  className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white text-xs w-full sm:w-40"
                                 />
                                 <input
                                   type="text"
@@ -2318,7 +2356,7 @@ export const AdminConsolePage: React.FC = () => {
                                     }))
                                   }
                                   placeholder="Admin note"
-                                  className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white text-xs w-44"
+                                  className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white text-xs w-full sm:w-44"
                                 />
                                 {isGranted ? (
                                   <button
@@ -3271,19 +3309,17 @@ export const AdminConsolePage: React.FC = () => {
                       <p className="text-xs text-brand-navy/60">
                         {slot.subject} · {slot.instructorName}
                       </p>
-                      {slot.zoomLink && slot.zoomLink.startsWith('https://') && (
+                      {slot.classroomJoinPath && (
                         <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
                           <span className="font-mono text-brand-navy/75 tabular-nums">
-                            Zoom ID: {slot.zoomMeetingId} · Passcode: {slot.zoomPasscode}
+                            {slot.classroomScheduledAt || 'Virtual Classroom Linked'}
                           </span>
-                          <a
-                            href={slot.zoomLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <Link
+                            to={slot.classroomJoinPath}
                             className="inline-flex items-center gap-1 font-semibold text-brand-navy hover:text-brand-gold"
                           >
-                            <ExternalLink className="w-3 h-3" /> Open Zoom
-                          </a>
+                            <Video className="w-3 h-3" /> Open Classroom
+                          </Link>
                         </div>
                       )}
                     </div>
@@ -3877,19 +3913,21 @@ export const AdminConsolePage: React.FC = () => {
           </div>
         )}
 
-        {tab === 'ai_zoom' && isStaff && (
+        {tab === 'classrooms' && isAdmin && (
           <div className="space-y-8">
-            {/* Schedule & Reminders Header + Primary Action */}
+            {/* Virtual Classrooms Header + Primary Action */}
             <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-brand-navy/10 pb-5">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-gold mb-1">
-                    Ghana Time (GMT / Africa/Accra)
+                    Ghana Time (GMT / Africa/Accra) · B.H.G Native Teaching Engine
                   </p>
-                  <h2 className="font-serif text-2xl font-bold text-brand-navy">Schedule &amp; Reminders</h2>
+                  <h2 className="font-serif text-2xl font-bold text-brand-navy">
+                    B.H.G Virtual Classrooms, Live Monitor &amp; Reminders
+                  </h2>
                   <p className="text-xs text-brand-navy/65 mt-1">
-                    Schedule real Zoom lessons for registered subjects, configure automatic teacher and student
-                    reminders, and manage upcoming classes.
+                    Create and manage B.H.G Virtual Classrooms, monitor live rooms and attendance, and dispatch
+                    automatic teacher and student reminders.
                   </p>
                 </div>
 
@@ -3903,78 +3941,72 @@ export const AdminConsolePage: React.FC = () => {
                       <Bell className="w-3.5 h-3.5 text-brand-gold" /> Enable Desktop Alerts
                     </button>
                   )}
+                  <Link
+                    to="/classroom"
+                    className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-brand-navy px-4 py-2.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
+                  >
+                    <Radio className="w-3.5 h-3.5 text-brand-gold" /> Open Classroom Stage
+                  </Link>
                   <button
                     type="button"
                     onClick={handleOpenNewScheduleForm}
                     className="inline-flex items-center gap-2 bg-brand-navy hover:bg-brand-gold text-white px-5 py-2.5 rounded-lg text-xs font-semibold transition-colors"
                   >
-                    + Schedule a Zoom Meeting
+                    + Schedule B.H.G Virtual Classroom
                   </button>
                 </div>
               </div>
 
-              {/* Real Zoom Account Connection Banner */}
+              {/* Media Engine & Live Monitor KPI Strip */}
               <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-navy/10 flex flex-wrap items-center justify-between gap-4">
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-brand-navy flex items-center gap-2">
                     <Video className="w-4 h-4 text-brand-gold" />
-                    {zoomStatus?.connected ? (
+                    {mediaStatus?.livekitConfigured ? (
                       <span className="text-emerald-700">
-                        Zoom Connected ({zoomStatus.accountEmail || 'Authorized Account'})
+                        B.H.G Virtual Classroom — LiveKit SFU Active
                       </span>
-                    ) : zoomStatus?.configured ? (
-                      <span>Zoom OAuth Ready — Connect Your Zoom Account to Create Meetings</span>
                     ) : (
-                      <span>Zoom Integration Requires Credentials in Settings &gt; Secrets</span>
+                      <span className="text-emerald-700">
+                        B.H.G Virtual Classroom — Built-In Native WebRTC Active
+                      </span>
                     )}
                   </p>
                   <p className="text-[11px] text-brand-navy/65">
-                    {zoomStatus?.connected
-                      ? 'Meetings are created and synced directly with the live Zoom API. All times use Ghana Time (GMT).'
-                      : zoomStatus?.configured
-                        ? 'Authorize your Zoom host account once via popup so real meeting links, IDs, and passcodes are generated.'
-                        : 'Configure ZOOM_CLIENT_ID and ZOOM_CLIENT_SECRET (and optional ZOOM_ACCOUNT_ID) in server Secrets to enable real Zoom meeting creation.'}
+                    {mediaStatus?.message ||
+                      'Two-way video, audio-only mode, screen sharing, host moderation, live whiteboard sync, chat, materials, and attendance are active right now.'}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {zoomStatus?.connected && zoomStatus.mode === 'oauth' && (
-                    <button
-                      type="button"
-                      onClick={handleDisconnectZoom}
-                      className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-red-300 hover:text-red-700 bg-white px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
-                    >
-                      <Unlink className="w-3.5 h-3.5" /> Disconnect
-                    </button>
-                  )}
-                  {zoomStatus?.configured && !zoomStatus?.connected && (
-                    <button
-                      type="button"
-                      disabled={connectingZoom}
-                      onClick={handleConnectZoomOAuth}
-                      className="inline-flex items-center gap-1.5 bg-brand-gold hover:bg-brand-navy text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      {connectingZoom ? 'Opening Zoom...' : 'Connect Zoom Account'}
-                    </button>
-                  )}
-                </div>
+                {classroomMonitor && (
+                  <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                    <span className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 font-semibold text-emerald-800">
+                      Live: {classroomMonitor.liveCount}
+                    </span>
+                    <span className="px-3 py-1.5 rounded-lg bg-white border border-brand-navy/15 font-semibold text-brand-navy">
+                      Scheduled: {classroomMonitor.scheduledCount}
+                    </span>
+                    <span className="px-3 py-1.5 rounded-lg bg-white border border-brand-navy/15 font-semibold text-brand-navy/70">
+                      Ended: {classroomMonitor.endedCount}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {/* Scheduling Form (Shown on "+ Schedule a Zoom Meeting" or "Edit Schedule") */}
+              {/* Scheduling Form */}
               {showScheduleForm && (
                 <form
-                  onSubmit={handleSubmitScheduledMeeting}
+                  onSubmit={handleSubmitVirtualClassroom}
                   className="p-5 sm:p-6 rounded-xl bg-brand-offwhite border border-brand-gold/50 space-y-5"
                 >
                   <div className="flex items-center justify-between gap-3 border-b border-brand-navy/10 pb-3">
                     <div>
                       <h3 className="font-serif text-xl font-bold text-brand-navy">
-                        {editingMeetingId ? 'Edit Scheduled Zoom Meeting' : 'Schedule a Zoom Meeting'}
+                        {editingClassroomId ? 'Edit B.H.G Virtual Classroom' : 'Schedule a B.H.G Virtual Classroom'}
                       </h3>
                       <p className="text-xs text-brand-navy/65">
                         Follow the structured curriculum order: Educational Level → Class → Category / Programme →
-                        Subject → Meeting Details.
+                        Subject → Classroom Details.
                       </p>
                     </div>
                     <button
@@ -4051,7 +4083,7 @@ export const AdminConsolePage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Step 3: Select Category & Programme (Separated cleanly per Level) */}
+                    {/* Step 3: Select Category & Programme */}
                     {scheduleLevel === 'JHS / BECE' && (
                       <div className="space-y-2">
                         <span className="block text-xs font-semibold text-brand-navy">
@@ -4222,7 +4254,7 @@ export const AdminConsolePage: React.FC = () => {
                       </div>
                     )}
 
-                    {/* Step 4: Select Subject (Strictly Filtered by Level + Category + Programme) */}
+                    {/* Step 4: Select Subject */}
                     <label className="block space-y-1.5 pt-1">
                       <span className="text-xs font-semibold text-brand-navy">
                         4. Select Subject ({LEVEL_META[scheduleLevel].shortLabel}
@@ -4258,18 +4290,19 @@ export const AdminConsolePage: React.FC = () => {
                       </select>
                       {selectedSubjectOption?.courseTitle && (
                         <p className="text-[11px] text-brand-navy/60">
-                          Linked LMS Course Track: <strong className="text-brand-navy">{selectedSubjectOption.courseTitle}</strong>
+                          Linked LMS Course Track:{' '}
+                          <strong className="text-brand-navy">{selectedSubjectOption.courseTitle}</strong>
                         </p>
                       )}
                     </label>
                   </div>
 
-                  {/* Steps 5–9: Meeting Details (Shown after selecting a subject) */}
+                  {/* Steps 5–8: Classroom Details */}
                   {scheduleCourseId && scheduleSubjectName && (
                     <div className="space-y-4 pt-2 border-t border-brand-navy/10">
                       <label className="block space-y-1.5">
                         <span className="text-xs font-semibold text-brand-navy">
-                          5. Enter Meeting Topic or Lesson Title
+                          5. Enter Classroom Topic or Lesson Title
                         </span>
                         <input
                           required
@@ -4283,7 +4316,7 @@ export const AdminConsolePage: React.FC = () => {
 
                       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         <label className="block space-y-1.5">
-                          <span className="text-xs font-semibold text-brand-navy">6. Select Meeting Date</span>
+                          <span className="text-xs font-semibold text-brand-navy">6. Select Lesson Date</span>
                           <input
                             required
                             type="date"
@@ -4295,7 +4328,7 @@ export const AdminConsolePage: React.FC = () => {
 
                         <label className="block space-y-1.5">
                           <span className="text-xs font-semibold text-brand-navy">
-                            7. Select Meeting Time <span className="text-brand-gold font-normal">(Ghana GMT)</span>
+                            7. Select Start Time <span className="text-brand-gold font-normal">(Ghana GMT)</span>
                           </span>
                           <input
                             required
@@ -4307,7 +4340,7 @@ export const AdminConsolePage: React.FC = () => {
                         </label>
 
                         <label className="block space-y-1.5">
-                          <span className="text-xs font-semibold text-brand-navy">Meeting Duration</span>
+                          <span className="text-xs font-semibold text-brand-navy">Lesson Duration</span>
                           <select
                             value={scheduleDuration}
                             onChange={(e) => setScheduleDuration(Number(e.target.value))}
@@ -4328,18 +4361,28 @@ export const AdminConsolePage: React.FC = () => {
                             onChange={(e) => setScheduleReminderLead(Number(e.target.value) as ReminderLeadMinutes)}
                             className="w-full px-3 py-2.5 rounded-lg border border-brand-navy/20 bg-white text-sm text-brand-navy"
                           >
-                            <option value={15}>15 minutes before meeting</option>
-                            <option value={30}>30 minutes before meeting</option>
-                            <option value={60}>1 hour before meeting</option>
+                            <option value={15}>15 minutes before class</option>
+                            <option value={30}>30 minutes before class</option>
+                            <option value={60}>1 hour before class</option>
                             <option value={0}>Send notification immediately</option>
                           </select>
                         </label>
                       </div>
 
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-brand-navy cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={scheduleAllowAudioOnly}
+                          onChange={(e) => setScheduleAllowAudioOnly(e.target.checked)}
+                          className="w-4 h-4 accent-brand-navy"
+                        />
+                        Allow low-bandwidth Audio-Only join mode for students
+                      </label>
+
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                         <p className="text-[11px] text-brand-navy/65">
-                          Reminder includes {scheduleClass} · {scheduleSubjectName}, Meeting Topic, Ghana GMT Date/Time,
-                          and real Zoom link.
+                          Reminder includes {scheduleClass} · {scheduleSubjectName}, Lesson Topic, Ghana GMT Date/Time,
+                          and direct B.H.G Virtual Classroom entry link.
                         </p>
                         <button
                           type="submit"
@@ -4348,12 +4391,12 @@ export const AdminConsolePage: React.FC = () => {
                         >
                           <Video className="w-4 h-4" />
                           {scheduleSubmitting
-                            ? editingMeetingId
-                              ? 'Updating Zoom Schedule...'
-                              : 'Creating Zoom Meeting...'
-                            : editingMeetingId
-                              ? 'Save Schedule Changes'
-                              : 'Create Zoom Meeting'}
+                            ? editingClassroomId
+                              ? 'Updating Virtual Classroom...'
+                              : 'Creating Virtual Classroom...'
+                            : editingClassroomId
+                              ? 'Save Classroom Changes'
+                              : 'Create B.H.G Virtual Classroom'}
                         </button>
                       </div>
                     </div>
@@ -4362,46 +4405,49 @@ export const AdminConsolePage: React.FC = () => {
               )}
             </div>
 
-            {/* Organized Scheduled Meetings List */}
+            {/* Scheduled & Active B.H.G Virtual Classrooms List */}
             <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-navy/10 pb-4">
                 <div>
                   <h3 className="font-serif text-xl font-bold text-brand-navy">
-                    Scheduled Zoom Meetings ({scheduledMeetings.length})
+                    B.H.G Virtual Classrooms ({virtualClassrooms.length})
                   </h3>
                   <p className="text-xs text-brand-navy/65">
-                    Organized chronologically by upcoming Ghana time (GMT). Saved meetings persist across refreshes.
+                    Start or end sessions, monitor live participant counts, send instant reminders, or enter any
+                    classroom as administrator.
                   </p>
                 </div>
               </div>
 
-              {scheduledMeetings.length === 0 ? (
+              {virtualClassrooms.length === 0 ? (
                 <div className="p-8 rounded-xl bg-brand-offwhite border border-brand-navy/10 text-center space-y-3">
                   <p className="text-sm text-brand-navy/75">
-                    No Zoom meetings scheduled yet. Click <strong>+ Schedule a Zoom Meeting</strong> above to select an
-                    educational level, programme, and subject to create a real Zoom class.
+                    No virtual classrooms scheduled yet. Click <strong>+ Schedule B.H.G Virtual Classroom</strong> above
+                    to select an educational level, programme, and subject.
                   </p>
                 </div>
               ) : (
                 <div className="grid md:grid-cols-2 gap-5">
-                  {scheduledMeetings.map((mtg) => {
-                    const safeHref = mtg.zoomLink?.startsWith('https://') ? mtg.zoomLink : '';
-                    const ghanaLabel = formatGhanaDateTime(mtg.startTimeIso);
+                  {virtualClassrooms.map((cls) => {
+                    const joinPath = cls.joinPath || `/classroom?room=${encodeURIComponent(cls.id)}`;
+                    const fullUrl = `${window.location.origin}${joinPath}`;
+                    const ghanaLabel = formatGhanaDateTime(cls.startTimeIso);
                     const hierarchyLabel = [
-                      mtg.level,
-                      mtg.className,
-                      mtg.category,
-                      mtg.programme,
-                      mtg.businessOption,
+                      cls.level,
+                      cls.className,
+                      cls.category,
+                      cls.programme,
+                      cls.businessOption,
                     ]
                       .filter(Boolean)
                       .join(' · ');
-                    const inviteText = `B.H.G Education Consult — Zoom Class Invite\nLevel & Programme: ${hierarchyLabel}\nSubject: ${mtg.subjectName}\nTopic: ${mtg.topic}\nDate & Time: ${ghanaLabel} (${mtg.durationMinutes} mins)\nZoom Link: ${mtg.zoomLink}\nMeeting ID: ${mtg.zoomMeetingId}\nPasscode: ${mtg.passcode}`;
-                    const isConfirmingDelete = confirmDeleteMeetingId === mtg.id;
+                    const inviteText = `B.H.G Education Consult — Virtual Classroom Invite\nLevel & Programme: ${hierarchyLabel}\nSubject: ${cls.subjectName}\nTopic: ${cls.topic}\nDate & Time: ${ghanaLabel} (${cls.durationMinutes} mins)\nClassroom Link: ${fullUrl}\nAudio-Only Link: ${fullUrl}&mode=audio_only`;
+                    const isConfirmingDelete = confirmDeleteClassroomId === cls.id;
+                    const monitorInfo = classroomMonitor?.classrooms.find((m) => m.id === cls.id);
 
                     return (
                       <div
-                        key={mtg.id}
+                        key={cls.id}
                         className="p-5 rounded-xl bg-brand-offwhite border border-brand-navy/15 flex flex-col justify-between gap-4"
                       >
                         <div className="space-y-2.5">
@@ -4409,87 +4455,129 @@ export const AdminConsolePage: React.FC = () => {
                             <span className="text-[11px] font-semibold uppercase tracking-wider text-brand-gold">
                               {hierarchyLabel}
                             </span>
-                            <span
-                              className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
-                                mtg.reminderStatus === 'delivered' ? 'text-emerald-700' : 'text-amber-700'
-                              }`}
-                            >
-                              <Clock className="w-3 h-3" />
-                              {mtg.reminderStatus === 'delivered'
-                                ? 'Reminder Delivered'
-                                : `Reminder at ${formatGhanaTimeOnly(mtg.remindAtIso)}`}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                                  cls.status === 'live'
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    : cls.status === 'ended'
+                                      ? 'bg-brand-navy/10 text-brand-navy/60'
+                                      : 'bg-brand-gold/15 text-brand-navy'
+                                }`}
+                              >
+                                {cls.status === 'live' ? 'Live Now' : cls.status === 'ended' ? 'Ended' : 'Scheduled'}
+                              </span>
+                              <span
+                                className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                  cls.reminderStatus === 'delivered' ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                <Clock className="w-3 h-3" />
+                                {cls.reminderStatus === 'delivered'
+                                  ? 'Reminder Delivered'
+                                  : `Remind ${formatGhanaTimeOnly(cls.remindAtIso)}`}
+                              </span>
+                            </div>
                           </div>
 
                           <div>
-                            <p className="text-xs font-semibold text-brand-navy/75">{mtg.subjectName}</p>
-                            <h4 className="font-serif text-lg font-bold text-brand-navy mt-0.5">{mtg.topic}</h4>
+                            <p className="text-xs font-semibold text-brand-navy/75">{cls.subjectName}</p>
+                            <h4 className="font-serif text-lg font-bold text-brand-navy mt-0.5">{cls.topic}</h4>
                           </div>
 
                           <div className="text-xs text-brand-navy/80 space-y-1 pt-1">
                             <p className="font-semibold text-brand-navy tabular-nums">
-                              {ghanaLabel} · {mtg.durationMinutes} mins
+                              {ghanaLabel} · {cls.durationMinutes} mins
                             </p>
-                            <p className="font-mono text-brand-navy/75 tabular-nums">
-                              Meeting ID: {mtg.zoomMeetingId} · Passcode: {mtg.passcode}
+                            <p className="text-[11px] text-brand-navy/65 tabular-nums">
+                              Active now: <strong className="text-brand-navy">{monitorInfo?.activeParticipants ?? 0}</strong>{' '}
+                              · Attendance logs: {monitorInfo?.totalAttendanceRecords ?? 0} · Materials:{' '}
+                              {monitorInfo?.materialsCount ?? 0} · Chat: {monitorInfo?.messagesCount ?? 0}
                             </p>
                             <p className="text-[11px] text-brand-navy/60">
-                              Reminder: {formatReminderLeadLabel(mtg.reminderLeadMinutes)} · {mtg.teacherCount}{' '}
-                              teacher(s) &amp; {mtg.studentCount} enrolled student(s)
+                              Reminder: {formatReminderLeadLabel(cls.reminderLeadMinutes)} · {cls.teacherCount}{' '}
+                              teacher(s) &amp; {cls.studentCount} eligible student(s)
                             </p>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-brand-navy/10">
+                          <Link
+                            to={joinPath}
+                            className="inline-flex items-center gap-1 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                          >
+                            <Video className="w-3.5 h-3.5" /> Enter Classroom
+                          </Link>
+
                           <button
                             type="button"
-                            onClick={() => handleCopyText(`mtg-${mtg.id}`, inviteText)}
+                            disabled={togglingClassroomId === cls.id}
+                            onClick={() => handleToggleClassroomLive(cls)}
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 ${
+                              cls.status === 'live'
+                                ? 'bg-red-600 hover:bg-red-700 text-white'
+                                : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                            }`}
+                          >
+                            {cls.status === 'live' ? (
+                              <>
+                                <Square className="w-3 h-3" /> End
+                              </>
+                            ) : (
+                              <>
+                                <Play className="w-3 h-3" /> Start
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(`cls-${cls.id}`, inviteText)}
                             className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
                           >
                             <Copy className="w-3.5 h-3.5" />
-                            {copiedId === `mtg-${mtg.id}` ? 'Copied!' : 'Copy Invite'}
+                            {copiedId === `cls-${cls.id}` ? 'Copied!' : 'Copy Invite'}
                           </button>
-
-                          {safeHref && (
-                            <a
-                              href={safeHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" /> Open Zoom
-                            </a>
-                          )}
 
                           <button
                             type="button"
-                            onClick={() => handleOpenEditScheduleForm(mtg)}
+                            disabled={sendingClassroomReminderId === cls.id}
+                            onClick={() => handleSendClassroomReminderNow(cls.id)}
+                            className="inline-flex items-center gap-1 bg-brand-gold hover:bg-brand-navy text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {sendingClassroomReminderId === cls.id ? 'Sending...' : 'Remind'}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditScheduleForm(cls)}
                             className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-gold px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
                           >
-                            <Edit3 className="w-3.5 h-3.5" /> Edit Schedule
+                            <Edit3 className="w-3.5 h-3.5" /> Edit
                           </button>
 
                           {!isConfirmingDelete ? (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteMeetingId(mtg.id)}
+                              onClick={() => setConfirmDeleteClassroomId(cls.id)}
                               className="inline-flex items-center gap-1 border border-red-200 bg-white hover:bg-red-50 px-3 py-1.5 rounded-lg text-xs font-semibold text-red-700 transition-colors"
                             >
-                              <Trash2 className="w-3.5 h-3.5" /> Delete Meeting
+                              <Trash2 className="w-3.5 h-3.5" /> Delete
                             </button>
                           ) : (
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                disabled={deletingMeetingId === mtg.id}
-                                onClick={() => handleDeleteScheduledMeeting(mtg.id)}
+                                disabled={deletingClassroomId === cls.id}
+                                onClick={() => handleDeleteVirtualClassroom(cls.id)}
                                 className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-60"
                               >
-                                {deletingMeetingId === mtg.id ? 'Deleting...' : 'Confirm Delete'}
+                                {deletingClassroomId === cls.id ? 'Deleting...' : 'Confirm'}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteMeetingId(null)}
+                                onClick={() => setConfirmDeleteClassroomId(null)}
                                 className="px-2.5 py-1.5 rounded-lg border border-brand-navy/20 bg-white text-xs font-semibold text-brand-navy"
                               >
                                 Cancel
@@ -4503,6 +4591,67 @@ export const AdminConsolePage: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {/* Admin Classroom Attendance Log */}
+            {classroomMonitor && (
+              <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-4">
+                <div className="border-b border-brand-navy/10 pb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-serif text-xl font-bold text-brand-navy">
+                      Recent Virtual Classroom Attendance ({classroomMonitor.recentAttendance.length})
+                    </h3>
+                    <p className="text-xs text-brand-navy/65">
+                      Server-recorded join timestamps, participation mode (Video vs. Audio-Only), and session durations.
+                    </p>
+                  </div>
+                </div>
+
+                {classroomMonitor.recentAttendance.length === 0 ? (
+                  <p className="text-sm text-brand-navy/65">
+                    No classroom attendance entries logged yet. Entries appear automatically as teachers and students
+                    join B.H.G Virtual Classrooms.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-brand-navy/10 text-brand-navy/60 uppercase tracking-wider">
+                          <th className="py-2.5 pr-4">Participant</th>
+                          <th className="py-2.5 pr-4">Role</th>
+                          <th className="py-2.5 pr-4">Mode</th>
+                          <th className="py-2.5 pr-4">Joined</th>
+                          <th className="py-2.5">Status / Duration</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-brand-navy/10">
+                        {classroomMonitor.recentAttendance.slice(0, 20).map((att) => (
+                          <tr key={att.id}>
+                            <td className="py-2.5 pr-4">
+                              <p className="font-semibold text-brand-navy">{att.userName}</p>
+                              <p className="text-[11px] text-brand-navy/55">{att.userEmail}</p>
+                            </td>
+                            <td className="py-2.5 pr-4 capitalize text-brand-navy/80">{att.userRole}</td>
+                            <td className="py-2.5 pr-4 text-brand-navy/80">
+                              {att.joinMode === 'audio_only' ? 'Audio-Only' : 'Video & Audio'}
+                            </td>
+                            <td className="py-2.5 pr-4 font-mono tabular-nums text-brand-navy/75">
+                              {formatGhanaDateTime(att.joinedAt)}
+                            </td>
+                            <td className="py-2.5 font-mono tabular-nums">
+                              {att.leftAt ? (
+                                <span className="text-brand-navy/70">{att.durationMinutes ?? 0} min(s)</span>
+                              ) : (
+                                <span className="text-emerald-700 font-semibold">Active in Room</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Scheduled & Dispatched Reminders Feed */}
             <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-4">
@@ -4520,21 +4669,26 @@ export const AdminConsolePage: React.FC = () => {
 
               {reminders.length === 0 ? (
                 <p className="text-sm text-brand-navy/65">
-                  No Zoom class reminders scheduled yet. Schedule a Zoom meeting above to set automatic reminders.
+                  No virtual classroom reminders scheduled yet. Schedule a B.H.G Virtual Classroom above to set
+                  automatic reminders.
                 </p>
               ) : (
                 <div className="divide-y divide-brand-navy/10">
                   {reminders.map((rem) => {
-                    const safeHref = rem.zoomLink?.startsWith('https://') ? rem.zoomLink : '';
+                    const roomHref =
+                      rem.classroomJoinPath ||
+                      (rem.classroomId ? `/classroom?room=${encodeURIComponent(rem.classroomId)}` : '/classroom');
+                    const audioHref = `${roomHref}${roomHref.includes('?') ? '&' : '?'}mode=audio_only`;
+                    const fullUrl = `${window.location.origin}${roomHref}`;
                     const recipientEmails = Array.isArray(rem.recipientEmails) ? rem.recipientEmails : [];
                     const teacherNames = Array.isArray(rem.teacherNames) ? rem.teacherNames : [];
                     const readByUserIds = Array.isArray(rem.readByUserIds) ? rem.readByUserIds : [];
                     const mailtoHref =
                       recipientEmails.length > 0
                         ? `mailto:?bcc=${encodeURIComponent(recipientEmails.join(','))}&subject=${encodeURIComponent(
-                            `B.H.G Zoom Lesson Reminder: ${rem.subject} — ${rem.lessonTitle}`
+                            `B.H.G Virtual Classroom Reminder: ${rem.subject} — ${rem.lessonTitle}`
                           )}&body=${encodeURIComponent(
-                            `${rem.studentReminderMessage}\n\nScheduled Time: ${rem.scheduledTime}\nZoom Link: ${rem.zoomLink}\nMeeting ID: ${rem.zoomMeetingId}\nPasscode: ${rem.zoomPasscode}`
+                            `${rem.studentReminderMessage}\n\nScheduled Time: ${rem.scheduledTime}\nJoin Classroom: ${fullUrl}`
                           )}`
                         : '';
 
@@ -4588,20 +4742,19 @@ export const AdminConsolePage: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3 text-xs">
-                          <span className="font-mono text-brand-navy/70 tabular-nums">
-                            ID: {rem.zoomMeetingId} · Passcode: {rem.zoomPasscode}
-                          </span>
-                          {safeHref && (
-                            <a
-                              href={safeHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 font-semibold text-brand-navy hover:text-brand-gold"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" /> Zoom Link
-                            </a>
-                          )}
+                        <div className="flex flex-wrap items-center gap-4 text-xs">
+                          <Link
+                            to={roomHref}
+                            className="inline-flex items-center gap-1 font-semibold text-brand-navy hover:text-brand-gold"
+                          >
+                            <Video className="w-3.5 h-3.5" /> Enter Virtual Classroom
+                          </Link>
+                          <Link
+                            to={audioHref}
+                            className="inline-flex items-center gap-1 font-semibold text-brand-navy/75 hover:text-brand-gold"
+                          >
+                            <Headphones className="w-3.5 h-3.5 text-brand-gold" /> Audio-Only
+                          </Link>
                           {mailtoHref && (
                             <a
                               href={mailtoHref}
@@ -4618,181 +4771,180 @@ export const AdminConsolePage: React.FC = () => {
               )}
             </div>
 
-            {/* Optional Admin AI Voice & Timetable Assistant (Preserved & Collapsible) */}
-            {isAdmin && (
-              <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-brand-gold" />
-                    <div>
-                      <h3 className="font-serif text-lg font-bold text-brand-navy">
-                        AI Voice &amp; Weekly Timetable Assistant (Admin)
-                      </h3>
-                      <p className="text-xs text-brand-navy/65">
-                        Command the AI by voice or text to schedule Zoom rooms directly from the Weekly Timetable.
-                      </p>
-                    </div>
+            {/* Optional Admin AI Voice & Timetable Classroom Assistant */}
+            <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-brand-gold" />
+                  <div>
+                    <h3 className="font-serif text-lg font-bold text-brand-navy">
+                      AI Voice &amp; Weekly Timetable Classroom Assistant (Admin)
+                    </h3>
+                    <p className="text-xs text-brand-navy/65">
+                      Command the AI by voice or text to schedule B.H.G Virtual Classrooms directly from the Weekly
+                      Timetable.
+                    </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowAiAssistant((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-brand-navy px-3.5 py-2 rounded-lg text-xs font-semibold text-brand-navy"
-                  >
-                    {showAiAssistant ? (
-                      <>
-                        <ChevronUp className="w-4 h-4" /> Hide AI Assistant
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="w-4 h-4" /> Open AI Voice Assistant
-                      </>
-                    )}
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAiAssistant((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-brand-navy px-3.5 py-2 rounded-lg text-xs font-semibold text-brand-navy"
+                >
+                  {showAiAssistant ? (
+                    <>
+                      <ChevronUp className="w-4 h-4" /> Hide AI Assistant
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-4 h-4" /> Open AI Voice Assistant
+                    </>
+                  )}
+                </button>
+              </div>
 
-                {showAiAssistant && (
-                  <div className="pt-4 border-t border-brand-navy/10 grid lg:grid-cols-12 gap-8">
-                    <form onSubmit={handleRunAiZoomCommand} className="lg:col-span-5 space-y-4">
-                      <div className="p-3.5 rounded-xl bg-brand-offwhite border border-brand-navy/15 space-y-2.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/70 flex items-center gap-1.5">
-                          <Calendar className="w-3.5 h-3.5 text-brand-gold" /> Trigger Weekly Timetable Day
-                        </p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {(
-                            ['Today', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const
-                          ).map((dayBtn) => (
-                            <button
-                              key={dayBtn}
-                              type="button"
-                              disabled={aiLoading || isRecordingVoice || voiceTranscribing}
-                              onClick={() => handleTriggerTimetableDay(dayBtn)}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
-                                dayBtn === 'Today'
-                                  ? 'bg-brand-navy hover:bg-brand-gold text-white'
-                                  : 'bg-white border border-brand-navy/20 hover:border-brand-gold text-brand-navy'
-                              }`}
-                            >
-                              {dayBtn}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <label className="block space-y-1">
-                        <span className="text-xs font-semibold text-brand-navy">Optional Course Scope</span>
-                        <select
-                          value={aiFilterCourseId}
-                          onChange={(e) => setAiFilterCourseId(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 text-sm bg-white"
-                        >
-                          <option value="">All Courses &amp; Weekly Timetable Slots</option>
-                          {courses.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.level} · {c.subject} — {c.title}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label className="block space-y-1">
-                        <span className="text-xs font-semibold text-brand-navy">
-                          Administrator AI Command (Text or Voice)
-                        </span>
-                        <textarea
-                          required
-                          rows={3}
-                          value={aiCommand}
-                          onChange={(e) => setAiCommand(e.target.value)}
-                          placeholder="Speak, click a timetable day above, or type a scheduling command."
-                          className="w-full px-3 py-2.5 rounded-lg border border-brand-navy/20 text-sm"
-                        />
-                      </label>
-
-                      <div className="p-3.5 rounded-xl bg-brand-offwhite border border-brand-gold/40 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-brand-navy flex items-center gap-1.5">
-                            <Mic className="w-3.5 h-3.5 text-brand-gold" /> Voice Command
-                          </span>
-                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-brand-navy/75 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={voiceAutoRun}
-                              onChange={(e) => setVoiceAutoRun(e.target.checked)}
-                              className="rounded border-brand-navy/30"
-                            />
-                            Auto-run when stopped
-                          </label>
-                        </div>
-
-                        {!isRecordingVoice ? (
+              {showAiAssistant && (
+                <div className="pt-4 border-t border-brand-navy/10 grid lg:grid-cols-12 gap-8">
+                  <form onSubmit={handleRunAiClassroomCommand} className="lg:col-span-5 space-y-4">
+                    <div className="p-3.5 rounded-xl bg-brand-offwhite border border-brand-navy/15 space-y-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/70 flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-brand-gold" /> Trigger Weekly Timetable Day
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          ['Today', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const
+                        ).map((dayBtn) => (
                           <button
+                            key={dayBtn}
                             type="button"
-                            disabled={voiceTranscribing || aiLoading}
-                            onClick={handleStartVoiceRecording}
-                            className="w-full inline-flex items-center justify-center gap-2 border border-brand-navy/25 bg-white hover:border-brand-gold text-brand-navy px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
+                            disabled={aiLoading || isRecordingVoice || voiceTranscribing}
+                            onClick={() => handleTriggerTimetableDay(dayBtn)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
+                              dayBtn === 'Today'
+                                ? 'bg-brand-navy hover:bg-brand-gold text-white'
+                                : 'bg-white border border-brand-navy/20 hover:border-brand-gold text-brand-navy'
+                            }`}
                           >
-                            <Mic className="w-4 h-4 text-brand-gold" />
-                            {voiceTranscribing ? 'Transcribing & Processing Voice Command...' : 'Speak Command'}
+                            {dayBtn}
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={handleStopVoiceRecording}
-                            className="w-full inline-flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors"
-                          >
-                            <Square className="w-3.5 h-3.5 fill-current" />
-                            Stop Recording ({recordingSeconds}s / 45s)
-                          </button>
-                        )}
+                        ))}
                       </div>
+                    </div>
 
-                      <button
-                        type="submit"
-                        disabled={aiLoading || isRecordingVoice || voiceTranscribing}
-                        className="w-full inline-flex items-center justify-center gap-2 bg-brand-navy hover:bg-brand-gold disabled:opacity-60 text-white px-5 py-3 rounded-lg text-xs font-semibold transition-colors"
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-brand-navy">Optional Course Scope</span>
+                      <select
+                        value={aiFilterCourseId}
+                        onChange={(e) => setAiFilterCourseId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 text-sm bg-white"
                       >
-                        <Sparkles className="w-4 h-4" />
-                        {aiLoading ? 'Creating Zoom Meetings & Dispatching...' : 'Run AI Command'}
-                      </button>
-                    </form>
+                        <option value="">All Courses &amp; Weekly Timetable Slots</option>
+                        {courses.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.level} · {c.subject} — {c.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                    <div className="lg:col-span-7 space-y-4">
-                      {aiResult ? (
-                        <div className="p-5 rounded-xl bg-brand-offwhite border border-brand-gold/40 space-y-4">
-                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-navy/10 pb-3">
-                            <div>
-                              <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
-                                Latest AI Execution Summary
-                              </p>
-                              <p className="text-sm font-medium text-brand-navy mt-1">{aiResult.summary}</p>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={speakingSummary}
-                              onClick={() => handleSpeakSummary(aiResult.summary)}
-                              className="inline-flex items-center gap-1.5 border border-brand-navy/20 bg-white hover:border-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy disabled:opacity-60"
-                            >
-                              <Volume2 className="w-3.5 h-3.5 text-brand-gold" />
-                              {speakingSummary ? 'Speaking...' : 'Read Aloud'}
-                            </button>
-                          </div>
-                          <p className="text-xs text-brand-navy/70">
-                            Created {aiResult.updatedLessons.length} Zoom class(es) and notified{' '}
-                            {aiResult.recipientsNotified} registered account(s). They appear in your Scheduled Zoom
-                            Meetings list above.
-                          </p>
-                        </div>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-brand-navy">
+                        Administrator AI Command (Text or Voice)
+                      </span>
+                      <textarea
+                        required
+                        rows={3}
+                        value={aiCommand}
+                        onChange={(e) => setAiCommand(e.target.value)}
+                        placeholder="Speak, click a timetable day above, or type a virtual classroom scheduling command."
+                        className="w-full px-3 py-2.5 rounded-lg border border-brand-navy/20 text-sm"
+                      />
+                    </label>
+
+                    <div className="p-3.5 rounded-xl bg-brand-offwhite border border-brand-gold/40 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-brand-navy flex items-center gap-1.5">
+                          <Mic className="w-3.5 h-3.5 text-brand-gold" /> Voice Command
+                        </span>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-brand-navy/75 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={voiceAutoRun}
+                            onChange={(e) => setVoiceAutoRun(e.target.checked)}
+                            className="rounded border-brand-navy/30"
+                          />
+                          Auto-run when stopped
+                        </label>
+                      </div>
+
+                      {!isRecordingVoice ? (
+                        <button
+                          type="button"
+                          disabled={voiceTranscribing || aiLoading}
+                          onClick={handleStartVoiceRecording}
+                          className="w-full inline-flex items-center justify-center gap-2 border border-brand-navy/25 bg-white hover:border-brand-gold text-brand-navy px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
+                        >
+                          <Mic className="w-4 h-4 text-brand-gold" />
+                          {voiceTranscribing ? 'Transcribing & Processing Voice Command...' : 'Speak Command'}
+                        </button>
                       ) : (
-                        <div className="p-5 rounded-xl bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/70">
-                          Trigger a timetable day or speak a voice command on the left to automatically schedule real Zoom
-                          meetings from your weekly timetable.
-                        </div>
+                        <button
+                          type="button"
+                          onClick={handleStopVoiceRecording}
+                          className="w-full inline-flex items-center justify-center gap-2 bg-red-600 hover:bg-red-700 text-white px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors"
+                        >
+                          <Square className="w-3.5 h-3.5 fill-current" />
+                          Stop Recording ({recordingSeconds}s / 45s)
+                        </button>
                       )}
                     </div>
+
+                    <button
+                      type="submit"
+                      disabled={aiLoading || isRecordingVoice || voiceTranscribing}
+                      className="w-full inline-flex items-center justify-center gap-2 bg-brand-navy hover:bg-brand-gold disabled:opacity-60 text-white px-5 py-3 rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      {aiLoading ? 'Creating Virtual Classrooms & Dispatching...' : 'Run AI Command'}
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-7 space-y-4">
+                    {aiResult ? (
+                      <div className="p-5 rounded-xl bg-brand-offwhite border border-brand-gold/40 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-navy/10 pb-3">
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
+                              Latest AI Execution Summary
+                            </p>
+                            <p className="text-sm font-medium text-brand-navy mt-1">{aiResult.summary}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={speakingSummary}
+                            onClick={() => handleSpeakSummary(aiResult.summary)}
+                            className="inline-flex items-center gap-1.5 border border-brand-navy/20 bg-white hover:border-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy disabled:opacity-60"
+                          >
+                            <Volume2 className="w-3.5 h-3.5 text-brand-gold" />
+                            {speakingSummary ? 'Speaking...' : 'Read Aloud'}
+                          </button>
+                        </div>
+                        <p className="text-xs text-brand-navy/70">
+                          Created {aiResult.updatedLessons.length} B.H.G Virtual Classroom(s) and notified{' '}
+                          {aiResult.recipientsNotified} registered account(s). They appear in your B.H.G Virtual
+                          Classrooms list above.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="p-5 rounded-xl bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/70">
+                        Trigger a timetable day or speak a voice command on the left to automatically schedule B.H.G
+                        Virtual Classrooms from your weekly timetable.
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

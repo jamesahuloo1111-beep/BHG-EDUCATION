@@ -9,14 +9,16 @@ import {
   Clock,
   Copy,
   Edit3,
-  ExternalLink,
   GraduationCap,
+  Headphones,
   LogOut,
   Mail,
+  Play,
+  Radio,
   Send,
   ShieldCheck,
+  Square,
   Trash2,
-  Unlink,
   Video,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -35,12 +37,12 @@ import {
   getTodayGhanaDate,
 } from '../lib/time';
 import type {
+  ClassroomMediaStatus,
   Course,
   LessonReminder,
   ReminderLeadMinutes,
-  ScheduledZoomMeeting,
   TeacherAssignedSubject,
-  ZoomConnectionStatus,
+  VirtualClassroom,
 } from '../types/lms';
 
 export const TeacherSchedulePage: React.FC = () => {
@@ -51,8 +53,8 @@ export const TeacherSchedulePage: React.FC = () => {
     isAdmin || (user?.role === 'instructor' && user.teacherStatus === 'Verified' && !user.isSuspended);
 
   const [courses, setCourses] = useState<Course[]>([]);
-  const [zoomStatus, setZoomStatus] = useState<ZoomConnectionStatus | null>(null);
-  const [meetings, setMeetings] = useState<ScheduledZoomMeeting[]>([]);
+  const [mediaStatus, setMediaStatus] = useState<ClassroomMediaStatus | null>(null);
+  const [classrooms, setClassrooms] = useState<VirtualClassroom[]>([]);
   const [reminders, setReminders] = useState<LessonReminder[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
@@ -60,24 +62,25 @@ export const TeacherSchedulePage: React.FC = () => {
 
   // Selected assigned subject & scheduling form state
   const [selectedSubject, setSelectedSubject] = useState<TeacherAssignedSubject | null>(null);
-  const [editingMeetingId, setEditingMeetingId] = useState<string | null>(null);
+  const [editingClassroomId, setEditingClassroomId] = useState<string | null>(null);
   const [className, setClassName] = useState('');
   const [topic, setTopic] = useState('');
   const [date, setDate] = useState(() => getTodayGhanaDate());
   const [time, setTime] = useState('16:30');
   const [durationMinutes, setDurationMinutes] = useState(60);
   const [reminderLeadMinutes, setReminderLeadMinutes] = useState<ReminderLeadMinutes>(15);
+  const [allowAudioOnly, setAllowAudioOnly] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  // Latest created/updated meeting highlight for quick copy/share
-  const [latestCreatedMeeting, setLatestCreatedMeeting] = useState<ScheduledZoomMeeting | null>(null);
+  // Latest created/updated classroom highlight for quick copy/launch
+  const [latestCreatedClassroom, setLatestCreatedClassroom] = useState<VirtualClassroom | null>(null);
 
   // Action states
   const [copiedId, setCopiedId] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [sendingReminderId, setSendingReminderId] = useState<string | null>(null);
-  const [connectingZoom, setConnectingZoom] = useState(false);
+  const [togglingStateId, setTogglingStateId] = useState<string | null>(null);
   const [desktopAlertsEnabled, setDesktopAlertsEnabled] = useState(
     typeof Notification !== 'undefined' && Notification.permission === 'granted'
   );
@@ -85,18 +88,18 @@ export const TeacherSchedulePage: React.FC = () => {
 
   const loadScheduleData = async () => {
     try {
-      const [cRes, zRes, mRes, rRes] = await Promise.all([
+      const [cRes, mStatRes, clsRes, rRes] = await Promise.all([
         api.getCourses(),
-        api.getZoomStatus().catch(() => ({ status: null })),
-        api.getScheduledMeetings().catch(() => ({ meetings: [] as ScheduledZoomMeeting[] })),
+        api.getClassroomMediaStatus().catch(() => null),
+        api.getVirtualClassrooms().catch(() => ({ classrooms: [] as VirtualClassroom[] })),
         api.getReminders().catch(() => ({ reminders: [] as LessonReminder[] })),
       ]);
       setCourses(Array.isArray(cRes?.courses) ? cRes.courses : []);
-      if (zRes?.status) setZoomStatus(zRes.status);
-      setMeetings(Array.isArray(mRes?.meetings) ? mRes.meetings : []);
+      if (mStatRes) setMediaStatus(mStatRes);
+      setClassrooms(Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []);
       setReminders(Array.isArray(rRes?.reminders) ? rRes.reminders : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load teacher schedule.');
+      setError(err instanceof Error ? err.message : 'Unable to load teacher classroom schedule.');
     } finally {
       setLoading(false);
     }
@@ -112,40 +115,19 @@ export const TeacherSchedulePage: React.FC = () => {
   }, [isVerifiedAccess]);
 
   useEffect(() => {
-    const handleOAuthMessage = (event: MessageEvent) => {
-      const originAllowed =
-        event.origin === window.location.origin ||
-        event.origin.endsWith('.run.app') ||
-        event.origin.includes('localhost');
-      if (!originAllowed || !event.data || typeof event.data !== 'object') return;
-      if (event.data.type === 'ZOOM_OAUTH_SUCCESS') {
-        setNotice(
-          `Zoom account connected${event.data.accountEmail ? ` (${event.data.accountEmail})` : ''}. You can now create real Zoom meetings.`
-        );
-        setError('');
-        loadScheduleData();
-      } else if (event.data.type === 'ZOOM_OAUTH_ERROR') {
-        setError(typeof event.data.error === 'string' ? event.data.error : 'Zoom OAuth authorization failed.');
-      }
-    };
-    window.addEventListener('message', handleOAuthMessage);
-    return () => window.removeEventListener('message', handleOAuthMessage);
-  }, []);
-
-  useEffect(() => {
     if (!isVerifiedAccess) return;
     const timer = window.setInterval(async () => {
       try {
-        const [rRes, mRes] = await Promise.all([api.getReminders(), api.getScheduledMeetings()]);
+        const [rRes, clsRes] = await Promise.all([api.getReminders(), api.getVirtualClassrooms()]);
         const nextReminders = Array.isArray(rRes?.reminders) ? rRes.reminders : [];
-        const nextMeetings = Array.isArray(mRes?.meetings) ? mRes.meetings : [];
+        const nextClassrooms = Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : [];
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           for (const rem of nextReminders) {
             if (rem.reminderStatus === 'delivered' && !notifiedIdsRef.current.has(rem.id)) {
               notifiedIdsRef.current.add(rem.id);
               const ageMs = rem.deliveredAt ? Date.now() - Date.parse(rem.deliveredAt) : 0;
               if (ageMs >= 0 && ageMs < 60_000) {
-                new Notification(`B.H.G Zoom Reminder: ${rem.subject}`, {
+                new Notification(`B.H.G Virtual Classroom Reminder: ${rem.subject}`, {
                   body: `${rem.lessonTitle} — ${rem.scheduledTime}`,
                 });
               }
@@ -153,7 +135,7 @@ export const TeacherSchedulePage: React.FC = () => {
           }
         }
         setReminders(nextReminders);
-        setMeetings(nextMeetings);
+        setClassrooms(nextClassrooms);
       } catch {
         // silent background refresh
       }
@@ -164,10 +146,10 @@ export const TeacherSchedulePage: React.FC = () => {
   if (!isStaff) {
     return (
       <div className="pt-32 pb-20 px-6 max-w-xl mx-auto text-center space-y-5">
-        <h1 className="font-serif text-4xl font-bold text-brand-navy">Teacher Schedule &amp; Reminders</h1>
+        <h1 className="font-serif text-4xl font-bold text-brand-navy">Teacher Schedule &amp; Virtual Classrooms</h1>
         <p className="text-brand-navy/70 text-sm leading-relaxed">
-          Sign in with your Teachers Portal account to schedule Zoom lessons for your assigned subjects and send class
-          reminders to your students.
+          Sign in with your Teachers Portal account to schedule B.H.G Virtual Classroom lessons for your assigned
+          subjects and send class reminders to your students.
         </p>
         <Link
           to="/login?tab=teacher&redirect=/teacher/schedule"
@@ -193,8 +175,8 @@ export const TeacherSchedulePage: React.FC = () => {
               ? user.suspensionReason ||
                 'Your verified teacher account is currently suspended by B.H.G Administration.'
               : teacherStatus === 'Rejected'
-                ? 'Your teacher application was not approved. Zoom meeting scheduling and link generation are disabled.'
-                : 'Your teacher application is Pending Verification. Only verified teachers can schedule Zoom meetings and send class reminders.'}
+                ? 'Your teacher application was not approved. Virtual classroom scheduling and hosting are disabled.'
+                : 'Your teacher application is Pending Verification. Only verified teachers can schedule B.H.G Virtual Classrooms and send class reminders.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <Link
@@ -216,7 +198,6 @@ export const TeacherSchedulePage: React.FC = () => {
     );
   }
 
-  // Strictly resolve ONLY assigned subjects for teachers; admins retain visibility across all subjects.
   const teacherSubjects: TeacherAssignedSubject[] = isAdmin
     ? getAllCatalogSubjects(courses)
     : resolveTeacherAssignedSubjects(user, courses);
@@ -225,37 +206,39 @@ export const TeacherSchedulePage: React.FC = () => {
 
   const handleSelectSubject = (subj: TeacherAssignedSubject) => {
     setSelectedSubject(subj);
-    setEditingMeetingId(null);
+    setEditingClassroomId(null);
     setClassName(LEVEL_META[subj.level].classes[0]);
     setTopic(`${subj.subjectName} — Live Class`);
     setDate(getTodayGhanaDate());
     setTime('16:30');
     setDurationMinutes(60);
     setReminderLeadMinutes(15);
+    setAllowAudioOnly(true);
     setError('');
     setNotice('');
   };
 
-  const handleStartEditMeeting = (mtg: ScheduledZoomMeeting) => {
+  const handleStartEditClassroom = (cls: VirtualClassroom) => {
     const matchingSubject =
       teacherSubjects.find(
-        (s) => s.level === mtg.level && s.subjectName.toLowerCase() === mtg.subjectName.toLowerCase()
+        (s) => s.level === cls.level && s.subjectName.toLowerCase() === cls.subjectName.toLowerCase()
       ) || {
-        subjectName: mtg.subjectName,
-        level: mtg.level,
-        category: mtg.category || 'General Subjects',
-        programme: mtg.programme,
-        businessOption: mtg.businessOption,
-        linkedCourseId: mtg.courseId,
+        subjectName: cls.subjectName,
+        level: cls.level,
+        category: cls.category || 'General Subjects',
+        programme: cls.programme,
+        businessOption: cls.businessOption,
+        linkedCourseId: cls.courseId,
       };
     setSelectedSubject(matchingSubject);
-    setEditingMeetingId(mtg.id);
-    setClassName(mtg.className || LEVEL_META[mtg.level].classes[0]);
-    setTopic(mtg.topic);
-    setDate(mtg.date);
-    setTime(mtg.time);
-    setDurationMinutes(mtg.durationMinutes);
-    setReminderLeadMinutes(mtg.reminderLeadMinutes);
+    setEditingClassroomId(cls.id);
+    setClassName(cls.className || LEVEL_META[cls.level].classes[0]);
+    setTopic(cls.topic);
+    setDate(cls.date);
+    setTime(cls.time);
+    setDurationMinutes(cls.durationMinutes);
+    setReminderLeadMinutes(cls.reminderLeadMinutes);
+    setAllowAudioOnly(cls.allowAudioOnly);
     setError('');
     setNotice('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -263,44 +246,7 @@ export const TeacherSchedulePage: React.FC = () => {
 
   const handleCloseSchedulingPanel = () => {
     setSelectedSubject(null);
-    setEditingMeetingId(null);
-  };
-
-  const handleConnectZoomOAuth = async () => {
-    setError('');
-    setNotice('');
-    setConnectingZoom(true);
-    try {
-      const res = await api.getZoomOAuthUrl();
-      const width = 620;
-      const height = 700;
-      const left = window.screenX + Math.max(0, (window.outerWidth - width) / 2);
-      const top = window.screenY + Math.max(0, (window.outerHeight - height) / 2);
-      const popup = window.open(
-        res.url,
-        'bhg-zoom-oauth',
-        `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
-      );
-      if (!popup) {
-        setError('Popup window was blocked. Please allow popups in your browser and click Connect Zoom Account again.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start Zoom OAuth connection.');
-    } finally {
-      setConnectingZoom(false);
-    }
-  };
-
-  const handleDisconnectZoom = async () => {
-    setError('');
-    setNotice('');
-    try {
-      const res = await api.disconnectZoom();
-      setZoomStatus(res.status);
-      setNotice('Zoom account disconnected.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to disconnect Zoom account.');
-    }
+    setEditingClassroomId(null);
   };
 
   const handleEnableDesktopAlerts = async () => {
@@ -312,7 +258,7 @@ export const TeacherSchedulePage: React.FC = () => {
       const permission = await Notification.requestPermission();
       setDesktopAlertsEnabled(permission === 'granted');
       if (permission === 'granted') {
-        setNotice('Desktop alerts enabled for upcoming class reminders.');
+        setNotice('Desktop alerts enabled for upcoming B.H.G Virtual Classroom reminders.');
       }
     } catch {
       setError('Unable to enable browser alerts.');
@@ -329,7 +275,7 @@ export const TeacherSchedulePage: React.FC = () => {
     }
   };
 
-  const handleSubmitMeeting = async (e: React.FormEvent) => {
+  const handleSubmitClassroom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSubject) return;
     setError('');
@@ -337,8 +283,8 @@ export const TeacherSchedulePage: React.FC = () => {
     setSubmitting(true);
 
     try {
-      if (editingMeetingId) {
-        const res = await api.updateScheduledMeeting(editingMeetingId, {
+      if (editingClassroomId) {
+        const res = await api.updateVirtualClassroom(editingClassroomId, {
           courseId: selectedSubject.linkedCourseId,
           subjectName: selectedSubject.subjectName,
           className,
@@ -350,20 +296,23 @@ export const TeacherSchedulePage: React.FC = () => {
           time,
           durationMinutes,
           reminderLeadMinutes,
+          allowAudioOnly,
         });
-        setMeetings((prev) =>
+        setClassrooms((prev) =>
           prev
-            .map((m) => (m.id === res.meeting.id ? res.meeting : m))
+            .map((c) => (c.id === res.classroom.id ? res.classroom : c))
             .sort((a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime())
         );
         if (res.reminder) {
           setReminders((prev) => prev.map((r) => (r.id === res.reminder!.id ? res.reminder! : r)));
         }
-        setLatestCreatedMeeting(res.meeting);
-        setNotice(`Updated Zoom meeting schedule for ${res.meeting.subjectName} (${formatGhanaDateTime(res.meeting.startTimeIso)}).`);
+        setLatestCreatedClassroom(res.classroom);
+        setNotice(
+          `Updated B.H.G Virtual Classroom for ${res.classroom.subjectName} (${formatGhanaDateTime(res.classroom.startTimeIso)}).`
+        );
         handleCloseSchedulingPanel();
       } else {
-        const res = await api.createScheduledMeeting({
+        const res = await api.createVirtualClassroom({
           courseId: selectedSubject.linkedCourseId,
           subjectName: selectedSubject.subjectName,
           className,
@@ -375,39 +324,63 @@ export const TeacherSchedulePage: React.FC = () => {
           time,
           durationMinutes,
           reminderLeadMinutes,
+          allowAudioOnly,
         });
-        setMeetings((prev) =>
-          [...prev, res.meeting].sort((a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime())
+        setClassrooms((prev) =>
+          [...prev, res.classroom].sort(
+            (a, b) => new Date(a.startTimeIso).getTime() - new Date(b.startTimeIso).getTime()
+          )
         );
         if (res.reminder) {
           setReminders((prev) => [res.reminder, ...prev]);
         }
-        setLatestCreatedMeeting(res.meeting);
+        setLatestCreatedClassroom(res.classroom);
         setNotice(
-          `Zoom meeting created for ${res.meeting.subjectName} (${res.meeting.className || res.meeting.level}) — ${formatGhanaDateTime(res.meeting.startTimeIso)}.`
+          `B.H.G Virtual Classroom created for ${res.classroom.subjectName} (${res.classroom.className || res.classroom.level}) — ${formatGhanaDateTime(res.classroom.startTimeIso)}.`
         );
         handleCloseSchedulingPanel();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create Zoom meeting.');
+      setError(err instanceof Error ? err.message : 'Unable to save B.H.G Virtual Classroom.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleSendReminderNow = async (meetingId: string) => {
+  const handleToggleClassroomLive = async (cls: VirtualClassroom) => {
     setError('');
     setNotice('');
-    setSendingReminderId(meetingId);
+    setTogglingStateId(cls.id);
     try {
-      const res = await api.sendMeetingReminderNow(meetingId);
-      setMeetings((prev) => prev.map((m) => (m.id === res.meeting.id ? res.meeting : m)));
+      if (cls.status === 'live') {
+        const res = await api.endVirtualClassroom(cls.id);
+        setClassrooms((prev) => prev.map((c) => (c.id === res.classroom.id ? res.classroom : c)));
+        setNotice(`Ended live lesson "${res.classroom.topic}".`);
+      } else {
+        const res = await api.startVirtualClassroom(cls.id);
+        setClassrooms((prev) => prev.map((c) => (c.id === res.classroom.id ? res.classroom : c)));
+        setNotice(`Started live classroom "${res.classroom.topic}". Students can now join.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to change classroom live state.');
+    } finally {
+      setTogglingStateId(null);
+    }
+  };
+
+  const handleSendReminderNow = async (classroomId: string) => {
+    setError('');
+    setNotice('');
+    setSendingReminderId(classroomId);
+    try {
+      const res = await api.sendClassroomReminderNow(classroomId);
+      setClassrooms((prev) => prev.map((c) => (c.id === res.classroom.id ? res.classroom : c)));
       setReminders((prev) => {
         const exists = prev.some((r) => r.id === res.reminder.id);
         return exists ? prev.map((r) => (r.id === res.reminder.id ? res.reminder : r)) : [res.reminder, ...prev];
       });
       setNotice(
-        `Reminder sent to ${res.studentsNotified} enrolled student(s) for ${res.meeting.subjectName} (${res.meeting.topic}).`
+        `Reminder sent to ${res.studentsNotified} enrolled student(s) for ${res.classroom.subjectName} (${res.classroom.topic}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to send reminder to students.');
@@ -416,20 +389,20 @@ export const TeacherSchedulePage: React.FC = () => {
     }
   };
 
-  const handleDeleteMeeting = async (meetingId: string) => {
+  const handleDeleteClassroom = async (classroomId: string) => {
     setError('');
     setNotice('');
-    setDeletingId(meetingId);
+    setDeletingId(classroomId);
     try {
-      await api.deleteScheduledMeeting(meetingId);
-      setMeetings((prev) => prev.filter((m) => m.id !== meetingId));
-      setReminders((prev) => prev.filter((r) => r.scheduledMeetingId !== meetingId));
-      if (latestCreatedMeeting?.id === meetingId) setLatestCreatedMeeting(null);
-      if (editingMeetingId === meetingId) handleCloseSchedulingPanel();
+      await api.deleteVirtualClassroom(classroomId);
+      setClassrooms((prev) => prev.filter((c) => c.id !== classroomId));
+      setReminders((prev) => prev.filter((r) => r.classroomId !== classroomId));
+      if (latestCreatedClassroom?.id === classroomId) setLatestCreatedClassroom(null);
+      if (editingClassroomId === classroomId) handleCloseSchedulingPanel();
       setConfirmDeleteId(null);
-      setNotice('Scheduled Zoom meeting deleted.');
+      setNotice('Scheduled B.H.G Virtual Classroom deleted.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete Zoom meeting.');
+      setError(err instanceof Error ? err.message : 'Unable to delete virtual classroom.');
     } finally {
       setDeletingId(null);
     }
@@ -447,7 +420,10 @@ export const TeacherSchedulePage: React.FC = () => {
     }
   };
 
-  const safeZoomLink = (url?: string) => (url && url.startsWith('https://') ? url : '');
+  const buildClassroomUrl = (joinPath?: string, classroomId?: string) => {
+    const path = joinPath || (classroomId ? `/classroom?room=${encodeURIComponent(classroomId)}` : '/classroom');
+    return `${window.location.origin}${path}`;
+  };
 
   return (
     <div className="pt-26 pb-20 px-4 sm:px-6 min-h-screen bg-brand-offwhite">
@@ -459,11 +435,11 @@ export const TeacherSchedulePage: React.FC = () => {
               {isAdmin ? 'ADMINISTRATION OVERSIGHT' : 'TEACHERS PORTAL'} · {user.name}
             </p>
             <h1 className="font-serif text-3xl md:text-4xl font-bold text-brand-navy">
-              Schedule &amp; Reminders
+              B.H.G Virtual Classroom Schedule &amp; Reminders
             </h1>
             <p className="text-xs text-brand-navy/65 mt-1">
-              Ghana Time (GMT / Africa/Accra) · Schedule live Zoom lessons for your assigned teaching subjects and
-              send class reminders to your students.
+              Ghana Time (GMT / Africa/Accra) · Schedule live B.H.G Virtual Classrooms for your assigned teaching
+              subjects and dispatch automatic student reminders.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -476,6 +452,12 @@ export const TeacherSchedulePage: React.FC = () => {
                 <Bell className="w-3.5 h-3.5 text-brand-gold" /> Enable Desktop Alerts
               </button>
             )}
+            <Link
+              to="/classroom"
+              className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
+            >
+              <Video className="w-3.5 h-3.5" /> Open Virtual Classroom
+            </Link>
             <button
               type="button"
               onClick={logout}
@@ -501,16 +483,16 @@ export const TeacherSchedulePage: React.FC = () => {
             <Video className="w-3.5 h-3.5" /> Schedule &amp; Reminders
           </Link>
           <Link
+            to="/classroom"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-brand-navy/70 hover:text-brand-navy whitespace-nowrap shrink-0"
+          >
+            <Radio className="w-3.5 h-3.5" /> Live Virtual Classroom
+          </Link>
+          <Link
             to="/admin?tab=courses"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-brand-navy/70 hover:text-brand-navy whitespace-nowrap shrink-0"
           >
             <BookOpen className="w-3.5 h-3.5" /> Courses &amp; Lessons
-          </Link>
-          <Link
-            to="/admin?tab=live"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-brand-navy/70 hover:text-brand-navy whitespace-nowrap shrink-0"
-          >
-            <Video className="w-3.5 h-3.5" /> Live Classes
           </Link>
           <Link
             to="/admin?tab=routine"
@@ -522,7 +504,7 @@ export const TeacherSchedulePage: React.FC = () => {
             to="/admin?tab=grading"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-brand-navy/70 hover:text-brand-navy whitespace-nowrap shrink-0"
           >
-            <ClipboardCheck className="w-3.5 h-3.5" /> Grading &amp; Accounts
+            <ClipboardCheck className="w-3.5 h-3.5" /> Grading
           </Link>
           {isAdmin && (
             <Link
@@ -545,8 +527,8 @@ export const TeacherSchedulePage: React.FC = () => {
             </p>
           </div>
           <div className="bg-white rounded-xl border border-brand-navy/10 p-5">
-            <p className="text-xs text-brand-navy/60 font-medium">Upcoming Zoom Classes</p>
-            <p className="font-serif text-3xl font-bold text-brand-navy mt-1 tabular-nums">{meetings.length}</p>
+            <p className="text-xs text-brand-navy/60 font-medium">Scheduled Virtual Classrooms</p>
+            <p className="font-serif text-3xl font-bold text-brand-navy mt-1 tabular-nums">{classrooms.length}</p>
           </div>
           <div className="bg-white rounded-xl border border-brand-navy/10 p-5 col-span-2 lg:col-span-1">
             <p className="text-xs text-brand-navy/60 font-medium">Student &amp; Class Reminders</p>
@@ -563,74 +545,55 @@ export const TeacherSchedulePage: React.FC = () => {
           <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
         )}
 
-        {/* Real Zoom OAuth Connection Banner */}
+        {/* B.H.G Virtual Classroom Media Engine Status */}
         <div className="bg-white rounded-xl border border-brand-navy/10 p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-xs font-semibold text-brand-navy flex items-center gap-2">
               <Video className="w-4 h-4 text-brand-gold" />
-              {zoomStatus?.connected ? (
+              {mediaStatus?.livekitConfigured ? (
                 <span className="text-emerald-700">
-                  Zoom Connected ({zoomStatus.accountEmail || 'Authorized B.H.G Zoom Account'})
+                  B.H.G Virtual Classroom LiveKit SFU Media Engine Ready
                 </span>
-              ) : zoomStatus?.configured ? (
-                <span>Connect Your Zoom Account to Schedule Meetings</span>
               ) : (
-                <span>Zoom Integration Pending Server Credentials (Settings &gt; Secrets)</span>
+                <span className="text-emerald-700">
+                  B.H.G Built-In Native WebRTC Virtual Classroom Ready
+                </span>
               )}
             </p>
             <p className="text-xs text-brand-navy/65">
-              {zoomStatus?.connected
-                ? 'Authorized live Zoom integration is active. Clicking "Create Zoom Meeting" generates real Zoom links, meeting IDs, and passcodes.'
-                : zoomStatus?.configured
-                  ? 'Click Connect Zoom Account to authorize your Zoom host session via OAuth.'
-                  : 'Ask your Administrator to configure ZOOM_CLIENT_ID and ZOOM_CLIENT_SECRET in Settings > Secrets.'}
+              {mediaStatus?.message ||
+                'Live two-way video, audio-only mode, screen sharing, interactive whiteboard, chat, materials, and attendance are ready with zero third-party meeting apps required.'}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            {zoomStatus?.connected && zoomStatus.mode === 'oauth' && (
-              <button
-                type="button"
-                onClick={handleDisconnectZoom}
-                className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-red-300 hover:text-red-700 bg-white px-3 py-2 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
-              >
-                <Unlink className="w-3.5 h-3.5" /> Disconnect
-              </button>
-            )}
-            {zoomStatus?.configured && !zoomStatus?.connected && (
-              <button
-                type="button"
-                disabled={connectingZoom}
-                onClick={handleConnectZoomOAuth}
-                className="inline-flex items-center gap-1.5 bg-brand-gold hover:bg-brand-navy text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                {connectingZoom ? 'Opening Zoom...' : 'Connect Zoom Account'}
-              </button>
-            )}
-          </div>
+          <Link
+            to="/classroom"
+            className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0"
+          >
+            <Radio className="w-3.5 h-3.5" /> Enter Virtual Classroom
+          </Link>
         </div>
 
-        {/* Latest Created Zoom Meeting Share Banner */}
-        {latestCreatedMeeting && safeZoomLink(latestCreatedMeeting.zoomLink) && (
+        {/* Latest Created Virtual Classroom Share Banner */}
+        {latestCreatedClassroom && (
           <div className="bg-white rounded-xl border border-brand-gold p-6 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Zoom Meeting Ready to Share
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" /> B.H.G Virtual Classroom Ready
                 </p>
                 <h2 className="font-serif text-xl font-bold text-brand-navy mt-1">
-                  {latestCreatedMeeting.subjectName} — {latestCreatedMeeting.topic}
+                  {latestCreatedClassroom.subjectName} — {latestCreatedClassroom.topic}
                 </h2>
                 <p className="text-xs text-brand-navy/70 tabular-nums mt-0.5">
-                  {latestCreatedMeeting.level}
-                  {latestCreatedMeeting.className ? ` · ${latestCreatedMeeting.className}` : ''} ·{' '}
-                  {formatGhanaDateTime(latestCreatedMeeting.startTimeIso)} ({latestCreatedMeeting.durationMinutes} mins)
+                  {latestCreatedClassroom.level}
+                  {latestCreatedClassroom.className ? ` · ${latestCreatedClassroom.className}` : ''} ·{' '}
+                  {formatGhanaDateTime(latestCreatedClassroom.startTimeIso)} ({latestCreatedClassroom.durationMinutes} mins)
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setLatestCreatedMeeting(null)}
+                onClick={() => setLatestCreatedClassroom(null)}
                 className="text-xs font-semibold text-brand-navy/60 hover:text-brand-navy"
               >
                 Dismiss
@@ -640,17 +603,25 @@ export const TeacherSchedulePage: React.FC = () => {
             <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-navy/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/60">
-                  Generated Zoom Meeting Link
+                  Direct B.H.G Classroom Entry Link
                 </p>
-                <p className="text-xs font-mono text-brand-navy break-all">{latestCreatedMeeting.zoomLink}</p>
-                <p className="text-xs font-mono text-brand-navy/70 tabular-nums">
-                  Meeting ID: {latestCreatedMeeting.zoomMeetingId} · Passcode: {latestCreatedMeeting.passcode}
+                <p className="text-xs font-mono text-brand-navy break-all">
+                  {buildClassroomUrl(latestCreatedClassroom.joinPath, latestCreatedClassroom.id)}
+                </p>
+                <p className="text-xs text-brand-navy/70">
+                  Room ID: <span className="font-mono">{latestCreatedClassroom.id}</span> ·{' '}
+                  {latestCreatedClassroom.allowAudioOnly ? 'Video & Audio-Only modes enabled' : 'Video mode enabled'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleCopyText('latest-link', latestCreatedMeeting.zoomLink)}
+                  onClick={() =>
+                    handleCopyText(
+                      'latest-link',
+                      buildClassroomUrl(latestCreatedClassroom.joinPath, latestCreatedClassroom.id)
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 border border-brand-navy/20 bg-white hover:border-brand-navy px-3.5 py-2 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
                 >
                   <Copy className="w-3.5 h-3.5" />
@@ -661,7 +632,7 @@ export const TeacherSchedulePage: React.FC = () => {
                   onClick={() =>
                     handleCopyText(
                       'latest-invite',
-                      `B.H.G Education Consult — Zoom Class Invite\nSubject: ${latestCreatedMeeting.subjectName}\nClass: ${latestCreatedMeeting.className || latestCreatedMeeting.level}\nTopic: ${latestCreatedMeeting.topic}\nDate & Time: ${formatGhanaDateTime(latestCreatedMeeting.startTimeIso)}\nZoom Link: ${latestCreatedMeeting.zoomLink}\nMeeting ID: ${latestCreatedMeeting.zoomMeetingId}\nPasscode: ${latestCreatedMeeting.passcode}`
+                      `B.H.G Education Consult — Virtual Classroom Invite\nSubject: ${latestCreatedClassroom.subjectName}\nClass: ${latestCreatedClassroom.className || latestCreatedClassroom.level}\nTopic: ${latestCreatedClassroom.topic}\nDate & Time: ${formatGhanaDateTime(latestCreatedClassroom.startTimeIso)}\nJoin Classroom: ${buildClassroomUrl(latestCreatedClassroom.joinPath, latestCreatedClassroom.id)}\nAudio-Only Mode: ${buildClassroomUrl(latestCreatedClassroom.joinPath, latestCreatedClassroom.id)}&mode=audio_only`
                     )
                   }
                   className="inline-flex items-center gap-1.5 border border-brand-navy/20 bg-white hover:border-brand-navy px-3.5 py-2 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
@@ -669,29 +640,27 @@ export const TeacherSchedulePage: React.FC = () => {
                   <Copy className="w-3.5 h-3.5" />
                   {copiedId === 'latest-invite' ? 'Invite Copied!' : 'Copy Full Invite'}
                 </button>
-                <a
-                  href={safeZoomLink(latestCreatedMeeting.zoomLink)}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <Link
+                  to={latestCreatedClassroom.joinPath || `/classroom?room=${encodeURIComponent(latestCreatedClassroom.id)}`}
                   className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" /> Open Zoom
-                </a>
+                  <Video className="w-3.5 h-3.5" /> Launch Classroom
+                </Link>
               </div>
             </div>
           </div>
         )}
 
-        {/* Subject Selection Scheduling View (Shown when teacher clicks an assigned subject or Edit Schedule) */}
+        {/* Subject Selection Scheduling View */}
         {selectedSubject && (
           <form
-            onSubmit={handleSubmitMeeting}
+            onSubmit={handleSubmitClassroom}
             className="bg-white rounded-xl border border-brand-gold/60 p-6 space-y-6"
           >
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-brand-navy/10 pb-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
-                  {editingMeetingId ? 'Edit Scheduled Zoom Meeting' : 'Schedule Zoom Lesson'}
+                  {editingClassroomId ? 'Edit Scheduled B.H.G Virtual Classroom' : 'Schedule B.H.G Virtual Classroom'}
                 </p>
                 <h2 className="font-serif text-2xl font-bold text-brand-navy mt-1">
                   {selectedSubject.subjectName}
@@ -711,7 +680,6 @@ export const TeacherSchedulePage: React.FC = () => {
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-              {/* Subject Name (Read-only from selected assigned subject) */}
               <div className="space-y-1.5">
                 <span className="block text-xs font-semibold text-brand-navy">Subject Name</span>
                 <div className="px-3.5 py-2.5 rounded-lg bg-brand-offwhite border border-brand-navy/15 text-sm font-semibold text-brand-navy">
@@ -719,7 +687,6 @@ export const TeacherSchedulePage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Class or Grade */}
               <label className="block space-y-1.5">
                 <span className="block text-xs font-semibold text-brand-navy">Class or Grade</span>
                 <select
@@ -735,16 +702,14 @@ export const TeacherSchedulePage: React.FC = () => {
                 </select>
               </label>
 
-              {/* Meeting Platform */}
               <div className="space-y-1.5">
-                <span className="block text-xs font-semibold text-brand-navy">Meeting Platform</span>
+                <span className="block text-xs font-semibold text-brand-navy">Classroom Environment</span>
                 <div className="px-3.5 py-2.5 rounded-lg bg-brand-offwhite border border-brand-navy/15 text-sm font-medium text-brand-navy flex items-center gap-2">
                   <Video className="w-4 h-4 text-brand-gold shrink-0" />
-                  <span>Zoom (Authorized Integration)</span>
+                  <span>B.H.G Virtual Classroom (Built-In)</span>
                 </div>
               </div>
 
-              {/* Lesson Topic */}
               <label className="block space-y-1.5 sm:col-span-2 lg:col-span-3">
                 <span className="block text-xs font-semibold text-brand-navy">Lesson Topic / Title</span>
                 <input
@@ -758,7 +723,6 @@ export const TeacherSchedulePage: React.FC = () => {
                 />
               </label>
 
-              {/* Date (Ghana GMT) */}
               <label className="block space-y-1.5">
                 <span className="block text-xs font-semibold text-brand-navy">Date (Ghana Time)</span>
                 <input
@@ -770,7 +734,6 @@ export const TeacherSchedulePage: React.FC = () => {
                 />
               </label>
 
-              {/* Start Time (Ghana GMT) */}
               <label className="block space-y-1.5">
                 <span className="block text-xs font-semibold text-brand-navy">Start Time (GMT)</span>
                 <input
@@ -782,9 +745,8 @@ export const TeacherSchedulePage: React.FC = () => {
                 />
               </label>
 
-              {/* Meeting Duration */}
               <label className="block space-y-1.5">
-                <span className="block text-xs font-semibold text-brand-navy">Meeting Duration</span>
+                <span className="block text-xs font-semibold text-brand-navy">Lesson Duration</span>
                 <select
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(Number(e.target.value))}
@@ -798,8 +760,7 @@ export const TeacherSchedulePage: React.FC = () => {
                 </select>
               </label>
 
-              {/* Reminder Lead Setting */}
-              <label className="block space-y-1.5 sm:col-span-2 lg:col-span-3">
+              <label className="block space-y-1.5 sm:col-span-2">
                 <span className="block text-xs font-semibold text-brand-navy">
                   Automatic Student Reminder Schedule
                 </span>
@@ -808,17 +769,29 @@ export const TeacherSchedulePage: React.FC = () => {
                   onChange={(e) => setReminderLeadMinutes(Number(e.target.value) as ReminderLeadMinutes)}
                   className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white"
                 >
-                  <option value={15}>15 minutes before the meeting (Recommended)</option>
-                  <option value={30}>30 minutes before the meeting</option>
-                  <option value={60}>1 hour before the meeting</option>
+                  <option value={15}>15 minutes before the class (Recommended)</option>
+                  <option value={30}>30 minutes before the class</option>
+                  <option value={60}>1 hour before the class</option>
                   <option value={0}>Send reminder to enrolled students immediately</option>
                 </select>
+              </label>
+
+              <label className="flex items-center gap-2.5 pt-6 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowAudioOnly}
+                  onChange={(e) => setAllowAudioOnly(e.target.checked)}
+                  className="w-4 h-4 accent-brand-navy"
+                />
+                <span className="text-xs font-semibold text-brand-navy">
+                  Allow low-bandwidth Audio-Only join mode
+                </span>
               </label>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-brand-navy/10">
               <p className="text-xs text-brand-navy/65">
-                All meeting details are saved to your schedule and student portals automatically in Ghana Time (GMT).
+                Classroom details sync automatically to student portals and weekly routines in Ghana Time (GMT).
               </p>
               <button
                 type="submit"
@@ -827,18 +800,18 @@ export const TeacherSchedulePage: React.FC = () => {
               >
                 <Video className="w-4 h-4" />
                 {submitting
-                  ? editingMeetingId
-                    ? 'Saving Schedule...'
-                    : 'Creating Zoom Meeting...'
-                  : editingMeetingId
-                    ? 'Save Schedule Changes'
-                    : 'Create Zoom Meeting'}
+                  ? editingClassroomId
+                    ? 'Saving Classroom...'
+                    : 'Creating Virtual Classroom...'
+                  : editingClassroomId
+                    ? 'Save Classroom Changes'
+                    : 'Create B.H.G Virtual Classroom'}
               </button>
             </div>
           </form>
         )}
 
-        {/* Section 1: Teacher's Assigned Subjects Organized by Educational Level & Category */}
+        {/* Section 1: Teacher's Assigned Subjects */}
         <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-6">
           <div className="border-b border-brand-navy/10 pb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -848,8 +821,8 @@ export const TeacherSchedulePage: React.FC = () => {
               </h2>
               <p className="text-xs text-brand-navy/65 mt-1">
                 {isAdmin
-                  ? 'Administrators retain full access to schedule and manage classes across every level and subject.'
-                  : 'Click any subject assigned to your profile below to schedule a Zoom class and set student reminders.'}
+                  ? 'Administrators retain full access to schedule and manage B.H.G Virtual Classrooms across every level and subject.'
+                  : 'Click any subject assigned to your profile below to schedule a B.H.G Virtual Classroom and set student reminders.'}
               </p>
             </div>
             <span className="text-xs font-semibold text-brand-gold tabular-nums">
@@ -863,8 +836,8 @@ export const TeacherSchedulePage: React.FC = () => {
             <div className="p-5 rounded-xl bg-brand-offwhite border border-brand-navy/15 space-y-2">
               <p className="font-semibold text-sm text-brand-navy">No teaching subjects assigned to your profile yet.</p>
               <p className="text-xs text-brand-navy/70">
-                Contact B.H.G Administration to assign your teaching subjects so you can schedule Zoom classes and send
-                student reminders.
+                Contact B.H.G Administration to assign your teaching subjects so you can schedule B.H.G Virtual
+                Classrooms and send student reminders.
               </p>
             </div>
           ) : (
@@ -914,12 +887,8 @@ export const TeacherSchedulePage: React.FC = () => {
                                     {subj.businessOption ? ` · ${subj.businessOption}` : ''}
                                   </p>
                                 </div>
-                                <span
-                                  className={`text-xs font-semibold inline-flex items-center gap-1 ${
-                                    isSelected ? 'text-brand-gold' : 'text-brand-gold'
-                                  }`}
-                                >
-                                  <Calendar className="w-3.5 h-3.5" /> Schedule Zoom Class
+                                <span className="text-xs font-semibold inline-flex items-center gap-1 text-brand-gold">
+                                  <Calendar className="w-3.5 h-3.5" /> Schedule Classroom
                                 </span>
                               </button>
                             );
@@ -934,43 +903,45 @@ export const TeacherSchedulePage: React.FC = () => {
           )}
         </div>
 
-        {/* Section 2: Teacher's Upcoming Scheduled Zoom Meetings */}
+        {/* Section 2: Scheduled B.H.G Virtual Classrooms */}
         <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-navy/10 pb-4">
             <div>
               <h2 className="font-serif text-xl font-bold text-brand-navy">
-                Upcoming Scheduled Zoom Meetings ({meetings.length})
+                Scheduled B.H.G Virtual Classrooms ({classrooms.length})
               </h2>
               <p className="text-xs text-brand-navy/65 mt-0.5">
-                All meeting dates and times are shown in Ghana Time (GMT). Edit schedules, copy Zoom links, or send
-                reminders to your enrolled students anytime.
+                All dates and times are shown in Ghana Time (GMT). Start/end lessons, launch the classroom, copy
+                invite links, or send reminders to enrolled students anytime.
               </p>
             </div>
           </div>
 
-          {meetings.length === 0 ? (
+          {classrooms.length === 0 ? (
             <p className="text-sm text-brand-navy/65 py-4">
-              No Zoom classes scheduled yet. Click any of your assigned subjects above to create a Zoom meeting.
+              No virtual classrooms scheduled yet. Click any of your assigned subjects above to create one.
             </p>
           ) : (
             <div className="grid md:grid-cols-2 gap-4">
-              {meetings.map((mtg) => {
-                const safeHref = safeZoomLink(mtg.zoomLink);
-                const ghanaLabel = formatGhanaDateTime(mtg.startTimeIso);
+              {classrooms.map((cls) => {
+                const joinPath = cls.joinPath || `/classroom?room=${encodeURIComponent(cls.id)}`;
+                const fullUrl = buildClassroomUrl(joinPath, cls.id);
+                const audioUrl = `${fullUrl}&mode=audio_only`;
+                const ghanaLabel = formatGhanaDateTime(cls.startTimeIso);
                 const hierarchyLabel = [
-                  mtg.level,
-                  mtg.className,
-                  mtg.programme || mtg.category,
-                  mtg.businessOption,
+                  cls.level,
+                  cls.className,
+                  cls.programme || cls.category,
+                  cls.businessOption,
                 ]
                   .filter(Boolean)
                   .join(' · ');
-                const inviteText = `B.H.G Education Consult — Zoom Class Invite\nLevel & Class: ${hierarchyLabel}\nSubject: ${mtg.subjectName}\nTopic: ${mtg.topic}\nDate & Time: ${ghanaLabel} (${mtg.durationMinutes} mins)\nZoom Link: ${mtg.zoomLink}\nMeeting ID: ${mtg.zoomMeetingId}\nPasscode: ${mtg.passcode}`;
-                const isConfirmingDelete = confirmDeleteId === mtg.id;
+                const inviteText = `B.H.G Education Consult — Virtual Classroom Invite\nLevel & Class: ${hierarchyLabel}\nSubject: ${cls.subjectName}\nTopic: ${cls.topic}\nDate & Time: ${ghanaLabel} (${cls.durationMinutes} mins)\nClassroom Link: ${fullUrl}\nAudio-Only Link: ${audioUrl}`;
+                const isConfirmingDelete = confirmDeleteId === cls.id;
 
                 return (
                   <div
-                    key={mtg.id}
+                    key={cls.id}
                     className="p-5 rounded-xl bg-brand-offwhite border border-brand-navy/15 flex flex-col justify-between gap-4"
                   >
                     <div className="space-y-2.5">
@@ -978,85 +949,108 @@ export const TeacherSchedulePage: React.FC = () => {
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-brand-gold">
                           {hierarchyLabel}
                         </span>
-                        <span
-                          className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
-                            mtg.reminderStatus === 'delivered' ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          <Clock className="w-3 h-3" />
-                          {mtg.reminderStatus === 'delivered'
-                            ? 'Reminder Sent'
-                            : `Scheduled at ${formatGhanaTimeOnly(mtg.remindAtIso)}`}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                              cls.status === 'live'
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                : cls.status === 'ended'
+                                  ? 'bg-brand-navy/10 text-brand-navy/60'
+                                  : 'bg-brand-gold/15 text-brand-navy'
+                            }`}
+                          >
+                            {cls.status === 'live' ? 'Live Now' : cls.status === 'ended' ? 'Ended' : 'Scheduled'}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold inline-flex items-center gap-1 ${
+                              cls.reminderStatus === 'delivered' ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            <Clock className="w-3 h-3" />
+                            {cls.reminderStatus === 'delivered'
+                              ? 'Reminder Sent'
+                              : `Remind ${formatGhanaTimeOnly(cls.remindAtIso)}`}
+                          </span>
+                        </div>
                       </div>
 
                       <div>
-                        <p className="text-xs font-semibold text-brand-navy/75">{mtg.subjectName}</p>
-                        <h3 className="font-serif text-lg font-bold text-brand-navy mt-0.5">{mtg.topic}</h3>
+                        <p className="text-xs font-semibold text-brand-navy/75">{cls.subjectName}</p>
+                        <h3 className="font-serif text-lg font-bold text-brand-navy mt-0.5">{cls.topic}</h3>
                       </div>
 
                       <div className="text-xs text-brand-navy/80 space-y-1">
                         <p className="font-semibold text-brand-navy tabular-nums">
-                          {ghanaLabel} · {mtg.durationMinutes} mins
+                          {ghanaLabel} · {cls.durationMinutes} mins
                         </p>
-                        <p className="font-mono text-brand-navy/75 tabular-nums">
-                          Meeting ID: {mtg.zoomMeetingId} · Passcode: {mtg.passcode}
-                        </p>
-                        {safeHref && (
-                          <p className="font-mono text-[11px] text-brand-navy/70 break-all">{safeHref}</p>
-                        )}
+                        <p className="font-mono text-[11px] text-brand-navy/70 break-all">{fullUrl}</p>
                         <p className="text-[11px] text-brand-navy/60 tabular-nums">
-                          Reminder: {formatReminderLeadLabel(mtg.reminderLeadMinutes)} · {mtg.studentCount} enrolled
-                          student(s)
+                          Reminder: {formatReminderLeadLabel(cls.reminderLeadMinutes)} · {cls.studentCount} eligible
+                          student(s) {cls.allowAudioOnly ? '· Audio-only enabled' : ''}
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-brand-navy/10">
-                      {safeHref && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyText(`link-${mtg.id}`, safeHref)}
-                          className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          {copiedId === `link-${mtg.id}` ? 'Link Copied!' : 'Copy Link'}
-                        </button>
-                      )}
+                      <Link
+                        to={joinPath}
+                        className="inline-flex items-center gap-1 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                      >
+                        <Video className="w-3.5 h-3.5" /> Enter Classroom
+                      </Link>
 
                       <button
                         type="button"
-                        onClick={() => handleCopyText(`invite-${mtg.id}`, inviteText)}
+                        disabled={togglingStateId === cls.id}
+                        onClick={() => handleToggleClassroomLive(cls)}
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 ${
+                          cls.status === 'live'
+                            ? 'bg-red-600 hover:bg-red-700 text-white'
+                            : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                        }`}
+                      >
+                        {cls.status === 'live' ? (
+                          <>
+                            <Square className="w-3 h-3" /> End Lesson
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3 h-3" /> Start Lesson
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(`link-${cls.id}`, fullUrl)}
                         className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
                       >
                         <Copy className="w-3.5 h-3.5" />
-                        {copiedId === `invite-${mtg.id}` ? 'Invite Copied!' : 'Copy Invite'}
+                        {copiedId === `link-${cls.id}` ? 'Link Copied!' : 'Copy Link'}
                       </button>
-
-                      {safeHref && (
-                        <a
-                          href={safeHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Open Zoom
-                        </a>
-                      )}
 
                       <button
                         type="button"
-                        disabled={sendingReminderId === mtg.id}
-                        onClick={() => handleSendReminderNow(mtg.id)}
+                        onClick={() => handleCopyText(`invite-${cls.id}`, inviteText)}
+                        className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        {copiedId === `invite-${cls.id}` ? 'Invite Copied!' : 'Copy Invite'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={sendingReminderId === cls.id}
+                        onClick={() => handleSendReminderNow(cls.id)}
                         className="inline-flex items-center gap-1 bg-brand-gold hover:bg-brand-navy text-white px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        {sendingReminderId === mtg.id ? 'Sending...' : 'Send Student Reminder'}
+                        {sendingReminderId === cls.id ? 'Sending...' : 'Send Student Reminder'}
                       </button>
 
                       <button
                         type="button"
-                        onClick={() => handleStartEditMeeting(mtg)}
+                        onClick={() => handleStartEditClassroom(cls)}
                         className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-gold px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
                       >
                         <Edit3 className="w-3.5 h-3.5" /> Edit
@@ -1065,7 +1059,7 @@ export const TeacherSchedulePage: React.FC = () => {
                       {!isConfirmingDelete ? (
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(mtg.id)}
+                          onClick={() => setConfirmDeleteId(cls.id)}
                           className="inline-flex items-center gap-1 border border-red-200 bg-white hover:bg-red-50 px-3 py-1.5 rounded-lg text-xs font-semibold text-red-700 transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" /> Delete
@@ -1074,11 +1068,11 @@ export const TeacherSchedulePage: React.FC = () => {
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={deletingId === mtg.id}
-                            onClick={() => handleDeleteMeeting(mtg.id)}
+                            disabled={deletingId === cls.id}
+                            onClick={() => handleDeleteClassroom(cls.id)}
                             className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold disabled:opacity-60"
                           >
-                            {deletingId === mtg.id ? 'Deleting...' : 'Confirm'}
+                            {deletingId === cls.id ? 'Deleting...' : 'Confirm'}
                           </button>
                           <button
                             type="button"
@@ -1116,15 +1110,19 @@ export const TeacherSchedulePage: React.FC = () => {
           ) : (
             <div className="divide-y divide-brand-navy/10">
               {reminders.map((rem) => {
-                const safeHref = safeZoomLink(rem.zoomLink);
+                const classroomPath =
+                  rem.classroomJoinPath ||
+                  (rem.classroomId ? `/classroom?room=${encodeURIComponent(rem.classroomId)}` : '/classroom');
+                const fullUrl = buildClassroomUrl(classroomPath, rem.classroomId);
+                const audioPath = `${classroomPath}${classroomPath.includes('?') ? '&' : '?'}mode=audio_only`;
                 const recipientEmails = Array.isArray(rem.recipientEmails) ? rem.recipientEmails : [];
                 const readByUserIds = Array.isArray(rem.readByUserIds) ? rem.readByUserIds : [];
                 const mailtoHref =
                   recipientEmails.length > 0
                     ? `mailto:?bcc=${encodeURIComponent(recipientEmails.join(','))}&subject=${encodeURIComponent(
-                        `B.H.G Zoom Class Reminder: ${rem.subject} — ${rem.lessonTitle}`
+                        `B.H.G Virtual Classroom Reminder: ${rem.subject} — ${rem.lessonTitle}`
                       )}&body=${encodeURIComponent(
-                        `${rem.studentReminderMessage}\n\nScheduled Time: ${rem.scheduledTime}\nZoom Link: ${rem.zoomLink}\nMeeting ID: ${rem.zoomMeetingId}\nPasscode: ${rem.zoomPasscode}`
+                        `${rem.studentReminderMessage}\n\nScheduled Time: ${rem.scheduledTime}\nJoin Classroom: ${fullUrl}`
                       )}`
                     : '';
 
@@ -1163,19 +1161,18 @@ export const TeacherSchedulePage: React.FC = () => {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-4 text-xs">
-                      <span className="font-mono text-brand-navy/70 tabular-nums">
-                        ID: {rem.zoomMeetingId} · Passcode: {rem.zoomPasscode}
-                      </span>
-                      {safeHref && (
-                        <a
-                          href={safeHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-semibold text-brand-navy hover:text-brand-gold"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Open Zoom
-                        </a>
-                      )}
+                      <Link
+                        to={classroomPath}
+                        className="inline-flex items-center gap-1 font-semibold text-brand-navy hover:text-brand-gold"
+                      >
+                        <Video className="w-3.5 h-3.5" /> Enter Virtual Classroom
+                      </Link>
+                      <Link
+                        to={audioPath}
+                        className="inline-flex items-center gap-1 font-semibold text-brand-navy/75 hover:text-brand-gold"
+                      >
+                        <Headphones className="w-3.5 h-3.5 text-brand-gold" /> Audio-Only Link
+                      </Link>
                       {mailtoHref && (
                         <a
                           href={mailtoHref}

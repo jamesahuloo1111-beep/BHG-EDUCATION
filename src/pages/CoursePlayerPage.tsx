@@ -7,8 +7,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  ExternalLink,
   FileText,
+  Headphones,
   HelpCircle,
   Lock,
   MessageSquare,
@@ -422,37 +422,40 @@ export const CoursePlayerPage: React.FC = () => {
                 )}
               </div>
 
-              {!activeLesson.isLocked &&
-                activeLesson.zoomLink &&
-                activeLesson.zoomLink.startsWith('https://') && (
-                  <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-gold/40 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-start gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-brand-navy text-brand-gold flex items-center justify-center shrink-0">
-                        <Video className="w-4 h-4" />
-                      </div>
-                      <div className="space-y-0.5">
-                        <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
-                          Scheduled Zoom Class for This Lesson
-                        </p>
-                        <p className="text-xs text-brand-navy font-medium">
-                          {activeLesson.zoomScheduledAt || 'Scheduled Session (GMT)'}
-                        </p>
-                        <p className="text-xs font-mono text-brand-navy/65 tabular-nums">
-                          Meeting ID: {activeLesson.zoomMeetingId || 'See Invite'} · Passcode:{' '}
-                          {activeLesson.zoomPasscode || 'See Invite'}
-                        </p>
-                      </div>
+              {!activeLesson.isLocked && activeLesson.classroomJoinPath && (
+                <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-gold/40 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-brand-navy text-brand-gold flex items-center justify-center shrink-0">
+                      <Video className="w-4 h-4" />
                     </div>
-                    <a
-                      href={activeLesson.zoomLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" /> Join Zoom Lesson
-                    </a>
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
+                        Scheduled B.H.G Virtual Classroom for This Lesson
+                      </p>
+                      <p className="text-xs text-brand-navy font-medium">
+                        {activeLesson.classroomScheduledAt || 'Scheduled Live Session (GMT)'}
+                      </p>
+                      <p className="text-xs text-brand-navy/65">
+                        Join directly inside the B.H.G Virtual Classroom with two-way video or low-bandwidth audio-only mode.
+                      </p>
+                    </div>
                   </div>
-                )}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Link
+                      to={activeLesson.classroomJoinPath}
+                      className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      <Video className="w-3.5 h-3.5" /> Join Video Class
+                    </Link>
+                    <Link
+                      to={`${activeLesson.classroomJoinPath}${activeLesson.classroomJoinPath.includes('?') ? '&' : '?'}mode=audio_only`}
+                      className="inline-flex items-center gap-1.5 border border-brand-navy/25 hover:border-brand-navy bg-white text-brand-navy px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors"
+                    >
+                      <Headphones className="w-3.5 h-3.5 text-brand-gold" /> Audio-Only
+                    </Link>
+                  </div>
+                </div>
+              )}
 
               {activeLesson.isLocked ? (
                 <div className="p-8 rounded-xl bg-brand-offwhite border border-brand-gold/40 text-center space-y-4">

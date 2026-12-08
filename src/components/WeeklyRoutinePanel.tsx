@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BookOpen, CalendarDays, ChevronRight, Clock, ExternalLink, FileText, HelpCircle, Lock, Video } from 'lucide-react';
+import { BookOpen, CalendarDays, ChevronRight, Clock, FileText, HelpCircle, Lock, Video } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { resolveUserTrack } from '../lib/packages';
@@ -78,7 +78,7 @@ export const WeeklyRoutinePanel: React.FC<WeeklyRoutinePanelProps> = ({ trackFil
         </p>
         <h2 className="font-serif text-2xl font-bold text-brand-navy">Weekly Academic &amp; LMS Routine</h2>
         <p className="text-xs text-brand-navy/70 max-w-lg mx-auto">
-          Please sign in to your Student or Teacher portal to view your weekly class timetable and Zoom routine.
+          Please sign in to your Student or Teacher portal to view your weekly class timetable and Virtual Classroom routine.
         </p>
         <div className="pt-1">
           <Link
@@ -207,22 +207,20 @@ export const WeeklyRoutinePanel: React.FC<WeeklyRoutinePanelProps> = ({ trackFil
                 </div>
 
                 <div className="pt-3 border-t border-brand-navy/10 space-y-2.5">
-                  {slot.zoomLink && slot.zoomLink.startsWith('https://') && (
+                  {slot.classroomJoinPath && (
                     <div className="p-2.5 rounded-lg bg-white border border-brand-gold/40 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="font-mono text-brand-navy/75 tabular-nums">
-                        <p className="font-sans font-semibold text-brand-navy">Scheduled Zoom Class</p>
-                        <p>
-                          ID: {slot.zoomMeetingId || 'See Invite'} · Pass: {slot.zoomPasscode || 'See Invite'}
+                      <div className="text-brand-navy/75">
+                        <p className="font-semibold text-brand-navy">B.H.G Virtual Classroom</p>
+                        <p className="font-mono text-[10px] tabular-nums">
+                          {slot.classroomScheduledAt || 'Scheduled Live Session (GMT)'}
                         </p>
                       </div>
-                      <a
-                        href={slot.zoomLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <Link
+                        to={slot.classroomJoinPath}
                         className="inline-flex items-center gap-1 bg-brand-navy hover:bg-brand-gold text-white px-2.5 py-1.5 rounded-md font-semibold transition-colors"
                       >
-                        <ExternalLink className="w-3 h-3" /> Join Zoom
-                      </a>
+                        <Video className="w-3 h-3" /> Join Classroom
+                      </Link>
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-3 text-xs">

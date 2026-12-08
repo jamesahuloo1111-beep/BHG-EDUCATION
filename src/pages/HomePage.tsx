@@ -121,7 +121,7 @@ export const HomePage: React.FC = () => {
               },
               {
                 title: 'Portal-Gated Class Routines',
-                desc: 'Full weekly study timetables, Zoom schedules, and lesson materials unlock once you sign into your portal.',
+                desc: 'Full weekly study timetables, Virtual Classroom schedules, and lesson materials unlock once you sign into your portal.',
               },
             ].map((item) => (
               <div key={item.title} className="space-y-1.5">
@@ -406,7 +406,7 @@ export const HomePage: React.FC = () => {
               {
                 role: 'Students',
                 title: 'Student Learning Portal',
-                desc: 'Sign in or register to view your track’s Weekly Academic Routine, live Zoom links, tuition packages, unlocked lessons, and certificates.',
+                desc: 'Sign in or register to view your track’s Weekly Academic Routine, live Virtual Classroom sessions, tuition packages, unlocked lessons, and certificates.',
                 cta: 'Student Login',
                 to: '/login?tab=student',
                 icon: GraduationCap,

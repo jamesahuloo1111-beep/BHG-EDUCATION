@@ -7,7 +7,6 @@ import {
   ClipboardCheck,
   Copy,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -199,7 +198,7 @@ export const TeacherDashboardPage: React.FC = () => {
 
   const assignedSubjects = data?.assignedSubjects || [];
   const courses = data?.courses || [];
-  const scheduledMeetings = data?.scheduledMeetings || [];
+  const virtualClassrooms = data?.virtualClassrooms || [];
   const routineSlots = data?.routineSlots || [];
   const liveSessions = data?.liveSessions || [];
   const studentsBySubject = data?.studentsBySubject || [];
@@ -499,7 +498,7 @@ export const TeacherDashboardPage: React.FC = () => {
               to="/teacher/schedule"
               className="min-h-11 inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
-              <Calendar className="w-3.5 h-3.5" /> Schedule Zoom Class
+              <Calendar className="w-3.5 h-3.5" /> Schedule Classroom
             </Link>
             <Link
               to="/admin"
@@ -544,10 +543,10 @@ export const TeacherDashboardPage: React.FC = () => {
               <Calendar className="w-4 h-4 text-brand-gold shrink-0" />
             </div>
             <p className="font-serif text-3xl font-bold text-brand-navy mt-1.5 tabular-nums">
-              {loading ? '—' : scheduledMeetings.length + routineSlots.length}
+              {loading ? '—' : virtualClassrooms.length + routineSlots.length}
             </p>
             <p className="text-[11px] text-brand-navy/55 mt-1 tabular-nums">
-              {scheduledMeetings.length} Zoom · {routineSlots.length} timetable slots
+              {virtualClassrooms.length} Virtual Classrooms · {routineSlots.length} timetable slots
             </p>
           </button>
 
@@ -596,7 +595,7 @@ export const TeacherDashboardPage: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Teacher Overview', icon: BookOpen },
-              { id: 'schedule', label: `My Schedule (${scheduledMeetings.length + routineSlots.length})`, icon: Calendar },
+              { id: 'schedule', label: `My Schedule (${virtualClassrooms.length + routineSlots.length})`, icon: Calendar },
               { id: 'live', label: `Live Class (${liveSessions.length})`, icon: Video },
               { id: 'ai', label: 'AI Question Builder', icon: Sparkles },
               { id: 'students', label: `My Students (${activeStudentsCount})`, icon: Users },
@@ -635,80 +634,84 @@ export const TeacherDashboardPage: React.FC = () => {
                       <Calendar className="w-5 h-5 text-brand-gold" /> My Teaching Schedule
                     </h2>
                     <p className="text-xs text-brand-navy/65 mt-0.5">
-                      Upcoming Zoom lessons and weekly timetable slots for your assigned subjects.
+                      Upcoming B.H.G Virtual Classrooms and weekly timetable slots for your assigned subjects.
                     </p>
                   </div>
                   <Link
                     to="/teacher/schedule"
                     className="min-h-10 inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                   >
-                    <Plus className="w-3.5 h-3.5" /> Schedule Zoom
+                    <Plus className="w-3.5 h-3.5" /> Schedule Classroom
                   </Link>
                 </div>
 
                 {loading ? (
                   <p className="text-sm text-brand-navy/60 py-6">Loading your teaching schedule...</p>
-                ) : scheduledMeetings.length === 0 && routineSlots.length === 0 ? (
+                ) : virtualClassrooms.length === 0 && routineSlots.length === 0 ? (
                   <div className="p-6 rounded-xl bg-brand-offwhite border border-brand-navy/10 text-center space-y-3">
                     <p className="text-sm font-medium text-brand-navy">
-                      No upcoming Zoom meetings or timetable slots yet.
+                      No upcoming B.H.G Virtual Classrooms or timetable slots yet.
                     </p>
                     <Link
                       to="/teacher/schedule"
                       className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
                     >
-                      <Plus className="w-3.5 h-3.5" /> Create First Zoom Class
+                      <Plus className="w-3.5 h-3.5" /> Create First Virtual Classroom
                     </Link>
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {scheduledMeetings.length > 0 && (
+                    {virtualClassrooms.length > 0 && (
                       <div className="space-y-2.5">
                         <p className="text-xs font-semibold text-brand-navy/70">
-                          Upcoming Zoom Classes ({scheduledMeetings.length})
+                          Upcoming B.H.G Virtual Classrooms ({virtualClassrooms.length})
                         </p>
                         <div className="divide-y divide-brand-navy/10 border border-brand-navy/10 rounded-xl bg-brand-offwhite/50">
-                          {scheduledMeetings.map((mtg) => (
-                            <div key={mtg.id} className="p-4 space-y-2">
-                              <div className="flex flex-wrap items-start justify-between gap-2">
-                                <div>
-                                  <p className="text-xs font-semibold text-brand-gold tabular-nums">
-                                    {mtg.subjectName} · {mtg.className || mtg.level} ·{' '}
-                                    {formatGhanaDateTime(mtg.startTimeIso)}
-                                  </p>
-                                  <p className="font-semibold text-sm text-brand-navy mt-0.5">{mtg.topic}</p>
+                          {virtualClassrooms.map((cls) => {
+                            const joinPath = cls.joinPath || `/classroom?room=${encodeURIComponent(cls.id)}`;
+                            const fullUrl = `${window.location.origin}${joinPath}`;
+                            return (
+                              <div key={cls.id} className="p-4 space-y-2">
+                                <div className="flex flex-wrap items-start justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-semibold text-brand-gold tabular-nums">
+                                      {cls.subjectName} · {cls.className || cls.level} ·{' '}
+                                      {formatGhanaDateTime(cls.startTimeIso)}
+                                    </p>
+                                    <p className="font-semibold text-sm text-brand-navy mt-0.5">{cls.topic}</p>
+                                  </div>
+                                  <span className="text-[11px] font-mono text-brand-navy/70 tabular-nums">
+                                    {cls.durationMinutes} mins · {formatReminderLeadLabel(cls.reminderLeadMinutes)}
+                                  </span>
                                 </div>
-                                <span className="text-[11px] font-mono text-brand-navy/70 tabular-nums">
-                                  {mtg.durationMinutes} mins · {formatReminderLeadLabel(mtg.reminderLeadMinutes)}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                <span className="text-xs font-mono text-brand-navy/70 tabular-nums">
-                                  ID: {mtg.zoomMeetingId} · Pass: {mtg.passcode}
-                                </span>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopy(`mtg-${mtg.id}`, mtg.zoomLink)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-brand-navy/20 bg-white text-xs font-semibold text-brand-navy hover:border-brand-gold"
-                                  >
-                                    <Copy className="w-3 h-3" />
-                                    {copiedId === `mtg-${mtg.id}` ? 'Copied' : 'Copy Link'}
-                                  </button>
-                                  {mtg.zoomLink.startsWith('https://') && (
-                                    <a
-                                      href={mtg.zoomLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                  <span className="text-xs text-brand-navy/70">
+                                    Status:{' '}
+                                    <strong className="uppercase text-brand-navy">
+                                      {cls.status === 'live' ? 'Live Now' : cls.status}
+                                    </strong>{' '}
+                                    · {cls.studentCount} eligible student(s)
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopy(`cls-${cls.id}`, fullUrl)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-brand-navy/20 bg-white text-xs font-semibold text-brand-navy hover:border-brand-gold"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                      {copiedId === `cls-${cls.id}` ? 'Copied' : 'Copy Link'}
+                                    </button>
+                                    <Link
+                                      to={joinPath}
                                       className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-brand-navy hover:bg-brand-gold text-white text-xs font-semibold transition-colors"
                                     >
-                                      <ExternalLink className="w-3 h-3" /> Start Zoom
-                                    </a>
-                                  )}
+                                      <Video className="w-3 h-3" /> {cls.status === 'live' ? 'Enter Live Room' : 'Launch Classroom'}
+                                    </Link>
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -733,15 +736,13 @@ export const TeacherDashboardPage: React.FC = () => {
                                 </p>
                               </div>
                               <div className="flex items-center gap-2">
-                                {slot.zoomLink && slot.zoomLink.startsWith('https://') ? (
-                                  <a
-                                    href={slot.zoomLink}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
+                                {slot.classroomJoinPath ? (
+                                  <Link
+                                    to={slot.classroomJoinPath}
                                     className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:text-brand-gold"
                                   >
-                                    <ExternalLink className="w-3.5 h-3.5" /> Zoom Ready
-                                  </a>
+                                    <Video className="w-3.5 h-3.5" /> Virtual Room Ready
+                                  </Link>
                                 ) : (
                                   <span className="text-xs text-brand-navy/55">{slot.activityType}</span>
                                 )}

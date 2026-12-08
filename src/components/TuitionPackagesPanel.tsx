@@ -95,8 +95,9 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
     }
 
     const preselected = new Set<string>();
-    if (defaultCourseId && trackCourses.some((c) => c.id === defaultCourseId)) {
-      preselected.add(defaultCourseId);
+    const defaultCourse = defaultCourseId ? trackCourses.find((c) => c.id === defaultCourseId) : undefined;
+    if (defaultCourse && (getCourseCategory(defaultCourse) === 'core' || selectedPkg.electivesCount > 0)) {
+      preselected.add(defaultCourse.id);
     }
     trackCourses.forEach((c) => {
       if (getCourseCategory(c) === 'core') {

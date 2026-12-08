@@ -369,10 +369,10 @@ export const TeacherApplicationPage: React.FC = () => {
                       ? user.suspensionReason ||
                         'Your teaching privileges are currently suspended. Contact B.H.G Administration for reinstatement.'
                       : status === 'Verified'
-                        ? 'Your faculty credentials have been verified by B.H.G Administration. You now have full access to publish lessons, schedule Zoom meetings, upload teaching materials, and mark assignments for your assigned subjects.'
+                        ? 'Your faculty credentials have been verified by B.H.G Administration. You now have full access to publish lessons, schedule B.H.G Virtual Classrooms, upload teaching materials, and mark assignments for your assigned subjects.'
                         : status === 'Rejected'
                           ? 'Your teacher application was not approved by B.H.G Administration. Restricted BHG teaching tools remain disabled for this account.'
-                          : 'Your application is currently under review by B.H.G Administration. Restricted BHG teaching features (lesson publishing, Zoom scheduling, material uploads, and class management) stay locked until your status changes to Verified.'}
+                          : 'Your application is currently under review by B.H.G Administration. Restricted BHG teaching features (lesson publishing, virtual classroom scheduling, material uploads, and class management) stay locked until your status changes to Verified.'}
                   </p>
                 </div>
               </div>
@@ -628,7 +628,7 @@ export const TeacherApplicationPage: React.FC = () => {
             },
             {
               step: '03 · Verified Faculty Access',
-              desc: 'Once approved, your account unlocks Zoom scheduling, lesson publishing, and materials strictly for your assigned subjects.',
+              desc: 'Once approved, your account unlocks B.H.G Virtual Classroom scheduling, lesson publishing, and materials strictly for your assigned subjects.',
             },
           ].map((item) => (
             <div key={item.step} className="space-y-1">

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Award, Bell, BookOpen, Calendar, CheckCircle2, ChevronRight, Clock, ExternalLink, FileText, Lock, LogOut, Printer, Video } from 'lucide-react';
+import { Award, Bell, BookOpen, Calendar, CheckCircle2, ChevronRight, Clock, FileText, Headphones, Lock, LogOut, Printer, Video } from 'lucide-react';
 import { ExamCountdownWidget } from '../components/ExamCountdownWidget';
 import { TuitionPackagesPanel } from '../components/TuitionPackagesPanel';
 import { WeeklyRoutinePanel } from '../components/WeeklyRoutinePanel';
@@ -8,7 +8,7 @@ import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { getCourseCategory, resolveUserTrack } from '../lib/packages';
 import { formatGhanaDateTime } from '../lib/time';
-import type { AdmissionRequest, AssignmentSubmission, Course, LessonReminder, PaymentTransaction, ScheduledZoomMeeting } from '../types/lms';
+import type { AdmissionRequest, AssignmentSubmission, Course, LessonReminder, PaymentTransaction, VirtualClassroom } from '../types/lms';
 import { LogoIcon } from '../components/Layout';
 
 const ADMISSION_STATUS_LABELS: Record<AdmissionRequest['status'], string> = {
@@ -24,7 +24,7 @@ export const StudentPortalPage: React.FC = () => {
   const [assignments, setAssignments] = useState<AssignmentSubmission[]>([]);
   const [admissions, setAdmissions] = useState<AdmissionRequest[]>([]);
   const [myPayments, setMyPayments] = useState<PaymentTransaction[]>([]);
-  const [scheduledMeetings, setScheduledMeetings] = useState<ScheduledZoomMeeting[]>([]);
+  const [virtualClassrooms, setVirtualClassrooms] = useState<VirtualClassroom[]>([]);
   const [reminders, setReminders] = useState<LessonReminder[]>([]);
   const [certificateCourse, setCertificateCourse] = useState<{
     courseTitle: string;
@@ -51,8 +51,8 @@ export const StudentPortalPage: React.FC = () => {
       .then((res) => setAdmissions(res.admissions))
       .catch(() => {});
     api
-      .getScheduledMeetings()
-      .then((res) => setScheduledMeetings(Array.isArray(res?.meetings) ? res.meetings : []))
+      .getVirtualClassrooms()
+      .then((res) => setVirtualClassrooms(Array.isArray(res?.classrooms) ? res.classrooms : []))
       .catch(() => {});
     api
       .getReminders()
@@ -67,8 +67,8 @@ export const StudentPortalPage: React.FC = () => {
 
     const pollId = window.setInterval(() => {
       api
-        .getScheduledMeetings()
-        .then((res) => setScheduledMeetings(Array.isArray(res?.meetings) ? res.meetings : []))
+        .getVirtualClassrooms()
+        .then((res) => setVirtualClassrooms(Array.isArray(res?.classrooms) ? res.classrooms : []))
         .catch(() => {});
       api
         .getReminders()
@@ -186,68 +186,93 @@ export const StudentPortalPage: React.FC = () => {
 
         <ExamCountdownWidget trackFilter={studentTrack || undefined} />
 
-        {/* Upcoming Scheduled Zoom Classes (Ghana Time GMT) */}
-        {scheduledMeetings.length > 0 && (
+        {/* Upcoming Scheduled B.H.G Virtual Classrooms (Ghana Time GMT) */}
+        {virtualClassrooms.length > 0 && (
           <section className="bg-white rounded-xl border border-brand-navy/15 p-6 space-y-4 no-print">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Calendar className="w-5 h-5 text-brand-gold" />
                 <div>
                   <h2 className="font-serif text-xl font-bold text-brand-navy">
-                    Scheduled Zoom Classes (Ghana Time GMT)
+                    Scheduled B.H.G Virtual Classrooms (Ghana Time GMT)
                   </h2>
                   <p className="text-xs text-brand-navy/65">
-                    Upcoming live Zoom classes scheduled for your registered subjects.
+                    Live online lessons hosted directly inside B.H.G Virtual Classroom with video or low-bandwidth audio-only mode.
                   </p>
                 </div>
               </div>
               <span className="text-xs font-semibold text-brand-gold tabular-nums">
-                {scheduledMeetings.length} Scheduled
+                {virtualClassrooms.length} Scheduled
               </span>
             </div>
 
             <div className="grid md:grid-cols-2 gap-4">
-              {scheduledMeetings.map((mtg) => {
-                const safeHref = mtg.zoomLink?.startsWith('https://') ? mtg.zoomLink : '';
+              {virtualClassrooms.map((cls) => {
+                const joinPath = cls.joinPath || `/classroom?room=${encodeURIComponent(cls.id)}`;
+                const audioJoinPath = `${joinPath}${joinPath.includes('?') ? '&' : '?'}mode=audio_only`;
                 return (
                   <div
-                    key={mtg.id}
+                    key={cls.id}
                     className="p-4 rounded-xl bg-brand-offwhite border border-brand-navy/10 space-y-2.5"
                   >
-                    <div>
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-gold">
-                        {[mtg.level, mtg.className, mtg.programme || mtg.category, mtg.businessOption]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                      <p className="text-xs font-semibold text-brand-navy/75 mt-0.5">{mtg.subjectName}</p>
-                      <p className="font-semibold text-sm text-brand-navy">{mtg.topic}</p>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-gold">
+                          {[cls.level, cls.className, cls.programme || cls.category, cls.businessOption]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                        <p className="text-xs font-semibold text-brand-navy/75 mt-0.5">{cls.subjectName}</p>
+                        <p className="font-semibold text-sm text-brand-navy">{cls.topic}</p>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                          cls.status === 'live'
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            : cls.status === 'ended'
+                              ? 'bg-brand-navy/10 text-brand-navy/60'
+                              : 'bg-brand-gold/15 text-brand-navy'
+                        }`}
+                      >
+                        {cls.status === 'live' ? 'Live Now' : cls.status === 'ended' ? 'Ended' : 'Scheduled'}
+                      </span>
                     </div>
                     <div className="text-xs text-brand-navy/80 space-y-0.5 tabular-nums">
                       <p className="font-semibold text-brand-navy">
-                        {formatGhanaDateTime(mtg.startTimeIso)} ({mtg.durationMinutes} mins)
+                        {formatGhanaDateTime(cls.startTimeIso)} ({cls.durationMinutes} mins)
                       </p>
-                      <p className="font-mono text-brand-navy/70">
-                        Meeting ID: {mtg.zoomMeetingId} · Passcode: {mtg.passcode}
+                      <p className="text-brand-navy/65">
+                        Instructor: {cls.createdByName}
+                        {cls.allowAudioOnly ? ' · Audio-only mode supported' : ''}
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      {safeHref && (
-                        <a
-                          href={safeHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Open Zoom
-                        </a>
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      {cls.status !== 'ended' && (
+                        <>
+                          <Link
+                            to={joinPath}
+                            className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                          >
+                            <Video className="w-3.5 h-3.5" /> Join Video Class
+                          </Link>
+                          {cls.allowAudioOnly && (
+                            <Link
+                              to={audioJoinPath}
+                              className="inline-flex items-center gap-1.5 border border-brand-navy/25 hover:border-brand-navy bg-white text-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                            >
+                              <Headphones className="w-3.5 h-3.5 text-brand-gold" /> Audio-Only
+                            </Link>
+                          )}
+                        </>
                       )}
-                      <Link
-                        to={`/learn/${mtg.courseId}`}
-                        className="text-xs font-semibold text-brand-navy hover:text-brand-gold"
-                      >
-                        Open Subject Materials →
-                      </Link>
+                      {cls.courseId && (
+                        <Link
+                          to={`/learn/${cls.courseId}`}
+                          className="text-xs font-semibold text-brand-navy hover:text-brand-gold"
+                        >
+                          Open Subject Materials →
+                        </Link>
+                      )}
                     </div>
                   </div>
                 );
@@ -256,7 +281,7 @@ export const StudentPortalPage: React.FC = () => {
           </section>
         )}
 
-        {/* Scheduled Live Zoom Lesson Reminders */}
+        {/* Scheduled Live Virtual Classroom Reminders */}
         {reminders.length > 0 && (
           <section className="bg-white rounded-xl border border-brand-gold/40 p-6 space-y-4 no-print">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -264,10 +289,10 @@ export const StudentPortalPage: React.FC = () => {
                 <Bell className="w-5 h-5 text-brand-gold" />
                 <div>
                   <h2 className="font-serif text-xl font-bold text-brand-navy">
-                    Upcoming Live Zoom Lesson Reminders
+                    Upcoming Live Classroom Reminders
                   </h2>
                   <p className="text-xs text-brand-navy/65">
-                    Zoom class links and reminders scheduled by B.H.G Administration for your unlocked subjects.
+                    B.H.G Virtual Classroom reminders and direct entry links for your unlocked subjects.
                   </p>
                 </div>
               </div>
@@ -279,7 +304,10 @@ export const StudentPortalPage: React.FC = () => {
             <div className="grid md:grid-cols-2 gap-4">
               {reminders.map((rem) => {
                 const isRead = rem.readByUserIds.includes(user.id);
-                const safeZoomHref = rem.zoomLink.startsWith('https://') ? rem.zoomLink : '';
+                const classroomHref =
+                  rem.classroomJoinPath ||
+                  (rem.classroomId ? `/classroom?room=${encodeURIComponent(rem.classroomId)}` : '/classroom');
+                const audioHref = `${classroomHref}${classroomHref.includes('?') ? '&' : '?'}mode=audio_only`;
                 return (
                   <div
                     key={rem.id}
@@ -313,21 +341,20 @@ export const StudentPortalPage: React.FC = () => {
                     <p className="text-xs text-brand-navy/80 leading-relaxed">{rem.studentReminderMessage}</p>
                     <div className="text-xs font-mono text-brand-navy/70 tabular-nums space-y-0.5">
                       <p>Scheduled: {rem.scheduledTime}</p>
-                      <p>
-                        Meeting ID: {rem.zoomMeetingId} · Passcode: {rem.zoomPasscode}
-                      </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      {safeZoomHref && (
-                        <a
-                          href={safeZoomHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Join Zoom Lesson
-                        </a>
-                      )}
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      <Link
+                        to={classroomHref}
+                        className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                      >
+                        <Video className="w-3.5 h-3.5" /> Join Classroom
+                      </Link>
+                      <Link
+                        to={audioHref}
+                        className="inline-flex items-center gap-1.5 border border-brand-navy/25 hover:border-brand-navy bg-white text-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+                      >
+                        <Headphones className="w-3.5 h-3.5 text-brand-gold" /> Audio-Only
+                      </Link>
                       <Link
                         to={rem.courseId.startsWith('track-') ? '/courses' : `/learn/${rem.courseId}`}
                         className="text-xs font-semibold text-brand-navy hover:text-brand-gold"

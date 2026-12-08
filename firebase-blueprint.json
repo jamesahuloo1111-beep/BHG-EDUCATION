@@ -1,0 +1,410 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Firebase-linked user profile with isolated PII for B.H.G Education Consult Virtual Classroom sync.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full name",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Role in classroom sync",
+          "enum": ["student", "instructor", "admin"],
+          "maxLength": 24
+        },
+        "bhgUserId": {
+          "type": "string",
+          "description": "Linked BHG account identifier",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Explicit administrator privilege document",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "VirtualClassroomDoc": {
+      "title": "VirtualClassroomDoc",
+      "description": "Real-time metadata record for a B.H.G Virtual Classroom",
+      "type": "object",
+      "properties": {
+        "classroomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "subjectName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "level": {
+          "type": "string",
+          "enum": ["Upper Primary", "JHS / BECE", "SHS / WASSCE"],
+          "maxLength": 32
+        },
+        "hostUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "live", "ended"],
+          "maxLength": 24
+        },
+        "maxParticipants": {
+          "type": "number",
+          "description": "Maximum participants allowed (up to 100)"
+        },
+        "scheduledAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classroomId",
+        "title",
+        "subjectName",
+        "level",
+        "hostUid",
+        "hostName",
+        "status",
+        "maxParticipants",
+        "scheduledAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassroomRosterMember": {
+      "title": "ClassroomRosterMember",
+      "description": "Authorized participant state inside a virtual classroom (supports 100 participants via subcollection)",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classroomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "instructor", "admin"],
+          "maxLength": 24
+        },
+        "handRaised": {
+          "type": "boolean"
+        },
+        "canSpeak": {
+          "type": "boolean"
+        },
+        "mutedByHost": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "classroomId",
+        "displayName",
+        "role",
+        "handRaised",
+        "canSpeak",
+        "mutedByHost",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassroomMaterialDoc": {
+      "title": "ClassroomMaterialDoc",
+      "description": "Shared classroom notes, documents, and presentations",
+      "type": "object",
+      "properties": {
+        "materialId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classroomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["note", "document", "presentation"],
+          "maxLength": 32
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "materialId",
+        "classroomId",
+        "title",
+        "kind",
+        "summary",
+        "authorUid",
+        "authorName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassroomAttendanceDoc": {
+      "title": "ClassroomAttendanceDoc",
+      "description": "Attendance entry for a classroom session",
+      "type": "object",
+      "properties": {
+        "attendanceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classroomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "instructor", "admin"],
+          "maxLength": 24
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["video", "audio_only"],
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": ["present", "left"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "attendanceId",
+        "classroomId",
+        "participantUid",
+        "displayName",
+        "role",
+        "mode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassroomMessageDoc": {
+      "title": "ClassroomMessageDoc",
+      "description": "Chat, Q&A, and raise-hand notice inside a classroom",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classroomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["student", "instructor", "admin"],
+          "maxLength": 24
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["message", "question", "hand_raise", "announcement"],
+          "maxLength": 24
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "classroomId",
+        "senderUid",
+        "senderName",
+        "senderRole",
+        "kind",
+        "text",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Firebase-linked user profiles (strictly owner-or-admin read/write)"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Explicit administrator membership documents"
+    },
+    "/classrooms/{classroomId}": {
+      "schema": { "$ref": "#/entities/VirtualClassroomDoc" },
+      "description": "Virtual classroom session metadata"
+    },
+    "/classrooms/{classroomId}/roster/{memberId}": {
+      "schema": { "$ref": "#/entities/ClassroomRosterMember" },
+      "description": "Authorized classroom participant roster and moderation state"
+    },
+    "/classrooms/{classroomId}/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/ClassroomMaterialDoc" },
+      "description": "Shared classroom teaching materials (notes, documents, presentations)"
+    },
+    "/classrooms/{classroomId}/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/ClassroomAttendanceDoc" },
+      "description": "Persistent virtual classroom attendance log entries"
+    },
+    "/classrooms/{classroomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ClassroomMessageDoc" },
+      "description": "Classroom chat, Q&A, and hand-raise activity log"
+    }
+  }
+}

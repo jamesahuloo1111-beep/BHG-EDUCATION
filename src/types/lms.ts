@@ -12,8 +12,8 @@ export interface QuizQuestion {
   id: string;
   prompt: string;
   options: string[];
-  correctIndex: number;
-  explanation: string;
+  correctIndex?: number;
+  explanation?: string;
 }
 
 export interface StudySlide {
@@ -35,10 +35,9 @@ export interface Lesson {
   assignmentPrompt?: string;
   isFreePreview?: boolean;
   isLocked?: boolean;
-  zoomLink?: string;
-  zoomMeetingId?: string;
-  zoomPasscode?: string;
-  zoomScheduledAt?: string;
+  classroomId?: string;
+  classroomJoinPath?: string;
+  classroomScheduledAt?: string;
 }
 
 export interface CourseModule {
@@ -299,21 +298,23 @@ export interface RoutineSlot {
   title: string;
   lmsPath: string;
   instructorName: string;
-  zoomLink?: string;
-  zoomMeetingId?: string;
-  zoomPasscode?: string;
-  zoomScheduledAt?: string;
+  classroomId?: string;
+  classroomJoinPath?: string;
+  classroomScheduledAt?: string;
 }
 
 export type ReminderLeadMinutes = 0 | 15 | 30 | 60;
 
 export type ReminderDeliveryStatus = 'scheduled' | 'delivered';
 
-export interface ScheduledZoomMeeting {
+export type VirtualClassroomStatus = 'scheduled' | 'live' | 'ended';
+
+export type ClassroomJoinMode = 'video' | 'audio_only';
+
+export interface VirtualClassroom {
   id: string;
-  zoomMeetingId: string;
-  zoomLink: string;
-  passcode: string;
+  roomName: string;
+  joinPath: string;
   courseId: string;
   courseTitle: string;
   subjectName: string;
@@ -323,38 +324,93 @@ export interface ScheduledZoomMeeting {
   programme?: string;
   businessOption?: string;
   topic: string;
+  description?: string;
   date: string; // YYYY-MM-DD in Ghana GMT
   time: string; // HH:mm in Ghana GMT
   startTimeIso: string; // ISO UTC (= Ghana GMT)
   durationMinutes: number;
+  maxParticipants: number;
+  status: VirtualClassroomStatus;
+  startedAt?: string;
+  endedAt?: string;
+  allowAudioOnly?: boolean;
   reminderLeadMinutes: ReminderLeadMinutes;
   remindAtIso: string;
   reminderStatus: ReminderDeliveryStatus;
   deliveredAt?: string;
   reminderId?: string;
+  assignedTeacherIds: string[];
   teacherNames: string[];
   studentCount: number;
   teacherCount: number;
   recipientUserIds: string[];
+  admittedStudentIds: string[];
+  mutedParticipantIds: string[];
+  cameraBlockedParticipantIds: string[];
+  raisedHandParticipantIds: string[];
+  removedParticipantIds: string[];
   createdByUserId: string;
   createdByName: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface ZoomConnectionStatus {
+export interface ClassroomAttendanceRecord {
+  id: string;
+  classroomId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  joinMode: ClassroomJoinMode;
+  joinedAt: string;
+  leftAt?: string;
+  durationSeconds?: number;
+  status: 'present' | 'left';
+}
+
+export interface ClassroomMaterial {
+  id: string;
+  classroomId: string;
+  title: string;
+  description?: string;
+  kind: 'document' | 'presentation' | 'note';
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  storageFileName?: string;
+  noteContent?: string;
+  uploadedByUserId: string;
+  uploadedByName: string;
+  uploadedAt: string;
+}
+
+export interface ClassroomChatMessage {
+  id: string;
+  classroomId: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  kind: 'message' | 'question' | 'hand_raise' | 'announcement';
+  text: string;
+  createdAt: string;
+}
+
+export interface ClassroomMediaStatus {
   configured: boolean;
-  connected: boolean;
-  mode: 'oauth' | 's2s' | 'unconfigured';
-  accountEmail?: string;
-  connectedBy?: string;
-  connectedAt?: string;
-  redirectUri: string;
+  livekitConfigured: boolean;
+  mode: 'livekit' | 'builtin_webrtc';
+  wsUrlConfigured: boolean;
+  maxParticipantsPerRoom: number;
+  provider: 'livekit' | 'builtin_webrtc';
+  signalingTransport?: 'websocket' | 'http_relay';
+  message?: string;
 }
 
 export interface LessonReminder {
   id: string;
-  scheduledMeetingId?: string;
+  classroomId?: string;
+  classroomJoinPath?: string;
   routineSlotId?: string;
   routineDay?: RoutineDay;
   courseId: string;
@@ -368,9 +424,6 @@ export interface LessonReminder {
   businessOption?: string;
   lessonId: string;
   lessonTitle: string;
-  zoomLink: string;
-  zoomMeetingId: string;
-  zoomPasscode: string;
   scheduledTime: string;
   date?: string;
   time?: string;
@@ -435,7 +488,7 @@ export interface TeacherDashboardData {
   studentsBySubject: TeacherSubjectStudentsGroup[];
   courses: Course[];
   liveSessions: LiveSession[];
-  scheduledMeetings: ScheduledZoomMeeting[];
+  virtualClassrooms: VirtualClassroom[];
   routineSlots: RoutineSlot[];
   reminders: LessonReminder[];
   pendingAssignmentsCount: number;

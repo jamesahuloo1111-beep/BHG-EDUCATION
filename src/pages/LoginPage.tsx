@@ -453,13 +453,13 @@ export const LoginPage: React.FC = () => {
   return (
     <div className="pt-28 pb-20 px-6 min-h-screen luxury-gradient flex items-center justify-center">
       <div className="w-full max-w-xl bg-white rounded-2xl border border-brand-navy/10 gold-shadow overflow-hidden">
-        <div className="p-8 pb-6 border-b border-brand-navy/10 flex items-center gap-4">
-          <LogoIcon className="w-14 h-14 rounded-xl p-1" />
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-gold mb-1">
+        <div className="p-5 sm:p-8 pb-5 sm:pb-6 border-b border-brand-navy/10 flex items-center gap-3 sm:gap-4">
+          <LogoIcon className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl p-1 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-[0.18em] sm:tracking-[0.2em] text-brand-gold mb-1">
               B.H.G Education Consult
             </p>
-            <h1 className="font-serif text-3xl font-bold text-brand-navy">Portal Access &amp; Sign In</h1>
+            <h1 className="font-serif text-2xl sm:text-3xl font-bold text-brand-navy">Portal Access &amp; Sign In</h1>
             <p className="text-xs text-brand-navy/65 mt-1.5">
               Select your role below to sign in as a Student, Teacher, or Administrator.
             </p>
@@ -484,7 +484,7 @@ export const LoginPage: React.FC = () => {
                 setError('');
                 setNotice('');
               }}
-              className={`py-3.5 px-2 flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+              className={`py-3 sm:py-3.5 px-1.5 sm:px-2 flex items-center justify-center gap-1 sm:gap-1.5 text-[11px] sm:text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                 section === item.id
                   ? 'border-brand-gold text-brand-navy bg-white'
                   : 'border-transparent text-brand-navy/60 hover:text-brand-navy'
@@ -496,7 +496,7 @@ export const LoginPage: React.FC = () => {
           ))}
         </div>
 
-        <div className="p-8">
+        <div className="p-5 sm:p-8">
           {notice && (
             <div className="mb-5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm leading-relaxed">
               {notice}

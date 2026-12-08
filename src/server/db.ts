@@ -4,6 +4,9 @@ import path from 'node:path';
 import type {
   AdmissionRequest,
   AssignmentSubmission,
+  ClassroomAttendanceRecord,
+  ClassroomChatMessage,
+  ClassroomMaterial,
   Course,
   Enrollment,
   ExamDate,
@@ -14,10 +17,10 @@ import type {
   PaymentTransaction,
   PublicUser,
   RoutineSlot,
-  ScheduledZoomMeeting,
   TeacherApplication,
   TeacherDocumentRef,
   UserRole,
+  VirtualClassroom,
 } from '../types/lms.ts';
 import {
   SEED_COURSES,
@@ -26,6 +29,18 @@ import {
   SEED_LIVE_SESSIONS,
   SEED_ROUTINE_SLOTS,
 } from './seedData.ts';
+import {
+  computeSha256,
+  countLocalBackups,
+  getRemoteKvConfig,
+  listLocalBackupsNewestFirst,
+  runRemoteKvCommand,
+  unwrapIntegrityEnvelope,
+  wrapIntegrityEnvelope,
+  writeFileAtomically,
+  writeRotatingLocalBackup,
+  type StorageDiagnostics,
+} from './storage.ts';
 
 export interface StoredUser extends PublicUser {
   passwordHash: string;
@@ -37,15 +52,6 @@ export interface AdminConfig {
   claimedSalt?: string;
   claimedEmail?: string;
   claimedName?: string;
-}
-
-export interface ZoomAuthTokens {
-  accessToken: string;
-  refreshToken?: string;
-  expiresAt: number;
-  accountEmail?: string;
-  connectedBy?: string;
-  connectedAt: string;
 }
 
 export interface StoredTeacherDocument extends TeacherDocumentRef {
@@ -84,29 +90,96 @@ export interface LmsDatabase {
   examDates: ExamDate[];
   payments: PaymentTransaction[];
   routineSlots: RoutineSlot[];
-  scheduledMeetings: ScheduledZoomMeeting[];
+  virtualClassrooms: VirtualClassroom[];
+  classroomAttendance: ClassroomAttendanceRecord[];
+  classroomMaterials: ClassroomMaterial[];
+  classroomMessages: ClassroomChatMessage[];
   reminders: LessonReminder[];
   teacherApplications: StoredTeacherApplication[];
   passwordResets: StoredPasswordResetRecord[];
-  zoomAuth?: ZoomAuthTokens;
   adminConfig: AdminConfig;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'bhg-lms.json');
+const BUNDLED_DATA_DIR = path.resolve(process.cwd(), 'data');
+let resolvedDataDirCache: string | null = null;
+
+function isDirWritable(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    const probe = path.join(dirPath, `.write-probe-${process.pid}`);
+    fs.writeFileSync(probe, '1', 'utf-8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveWritableDataDir(): string {
+  if (resolvedDataDirCache) {
+    return resolvedDataDirCache;
+  }
+
+  const customDir = process.env.BHG_DATA_DIR?.trim();
+  if (customDir && isDirWritable(customDir)) {
+    resolvedDataDirCache = customDir;
+    return resolvedDataDirCache;
+  }
+
+  // Prefer persistent local /data when writable outside serverless read-only bundles
+  if (process.env.VERCEL !== '1' && isDirWritable(BUNDLED_DATA_DIR)) {
+    resolvedDataDirCache = BUNDLED_DATA_DIR;
+    return resolvedDataDirCache;
+  }
+
+  const tmpDir = '/tmp/bhg-data';
+  if (!fs.existsSync(tmpDir)) {
+    fs.mkdirSync(tmpDir, { recursive: true });
+  }
+
+  const tmpDbFile = path.join(tmpDir, 'bhg-lms.json');
+  const bundledDbFile = path.join(BUNDLED_DATA_DIR, 'bhg-lms.json');
+  if (!fs.existsSync(tmpDbFile) && fs.existsSync(bundledDbFile)) {
+    try {
+      fs.copyFileSync(bundledDbFile, tmpDbFile);
+    } catch {
+      // Fall back to fresh DB initialization if copy fails
+    }
+  }
+
+  resolvedDataDirCache = tmpDir;
+  return resolvedDataDirCache;
+}
+
+function getDbFilePath(): string {
+  return path.join(resolveWritableDataDir(), 'bhg-lms.json');
+}
 
 // Ephemeral fallback if SESSION_SECRET env var is not configured
 const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+let warnedMissingSecret = false;
 
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET
-    : FALLBACK_SESSION_SECRET;
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
+  }
+  if (!warnedMissingSecret && (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1')) {
+    warnedMissingSecret = true;
+    console.warn(
+      '[BHG-SECURITY] SESSION_SECRET environment variable (>=16 chars) is not set. Using ephemeral fallback secret; sessions will not survive cold starts across serverless instances.'
+    );
+  }
+  return FALLBACK_SESSION_SECRET;
 }
 
 function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dir = resolveWritableDataDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
@@ -123,7 +196,10 @@ function createInitialDb(): LmsDatabase {
     examDates: SEED_EXAM_DATES,
     payments: [],
     routineSlots: SEED_ROUTINE_SLOTS,
-    scheduledMeetings: [],
+    virtualClassrooms: [],
+    classroomAttendance: [],
+    classroomMaterials: [],
+    classroomMessages: [],
     reminders: [],
     teacherApplications: [],
     passwordResets: [],
@@ -132,6 +208,93 @@ function createInitialDb(): LmsDatabase {
 }
 
 let cachedDb: LmsDatabase | null = null;
+let lastLocalBackupMs = 0;
+let lastBackedUpRecordCount = -1;
+let lastSavedAtIso: string | null = null;
+let lastHydratedAtIso: string | null = null;
+let lastHydratedAtMs = 0;
+let lastStorageError: string | null = null;
+let integrityOkFlag = true;
+let pendingRemoteWrite: Promise<void> = Promise.resolve();
+let remoteSeedChecked = false;
+
+const REMOTE_DB_KEY = 'bhg:lms:db:v1';
+const REMOTE_BACKUP_LATEST_KEY = 'bhg:lms:backup:latest';
+const REMOTE_BACKUP_INITIAL_KEY = 'bhg:lms:backup:initial';
+
+function isValidPartialDbObject(candidate: unknown): candidate is Partial<LmsDatabase> & {
+  scheduledMeetings?: Array<Record<string, unknown>>;
+} {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return false;
+  }
+  const obj = candidate as Record<string, unknown>;
+  // At minimum, a valid BHG database has an array for users or courses
+  const hasCoreCollection = Array.isArray(obj.users) || Array.isArray(obj.courses);
+  if (!hasCoreCollection) {
+    return false;
+  }
+  // Ensure any present array collections are genuinely arrays (not corrupted primitives)
+  const arrayKeys = [
+    'users',
+    'courses',
+    'enrollments',
+    'assignments',
+    'discussions',
+    'liveSessions',
+    'liveMessages',
+    'admissions',
+    'examDates',
+    'payments',
+    'routineSlots',
+    'virtualClassrooms',
+    'classroomAttendance',
+    'classroomMaterials',
+    'classroomMessages',
+    'reminders',
+    'teacherApplications',
+    'passwordResets',
+  ];
+  for (const key of arrayKeys) {
+    if (key in obj && obj[key] !== undefined && !Array.isArray(obj[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function countCriticalRecords(db: LmsDatabase): number {
+  return (
+    db.users.length +
+    db.payments.length +
+    db.admissions.length +
+    db.enrollments.length +
+    db.assignments.length +
+    db.virtualClassrooms.length +
+    db.teacherApplications.length
+  );
+}
+
+export function isRemoteStorageConfigured(): boolean {
+  return getRemoteKvConfig().configured;
+}
+
+export function getStorageDiagnostics(): StorageDiagnostics {
+  const kv = getRemoteKvConfig();
+  const dataDir = resolveWritableDataDir();
+  const isTmp = dataDir.startsWith('/tmp');
+  const backend = kv.configured ? 'upstash_kv' : isTmp ? 'ephemeral_tmp' : 'local_persistent_disk';
+  return {
+    backend,
+    durable: kv.configured || !isTmp,
+    remoteConfigured: kv.configured,
+    lastSavedAt: lastSavedAtIso,
+    lastHydratedAt: lastHydratedAtIso,
+    lastError: lastStorageError,
+    integrityOk: integrityOkFlag,
+    backupCount: countLocalBackups(dataDir),
+  };
+}
 
 function mergeCoursesWithSeeds(existingCourses: Course[]): Course[] {
   const seedMap = new Map(SEED_COURSES.map((c) => [c.id, c]));
@@ -197,68 +360,385 @@ function mergeCoursesWithSeeds(existingCourses: Course[]): Course[] {
   return [...updated, ...missingSeeds];
 }
 
+function normalizeParsedDb(
+  parsed: Partial<LmsDatabase> & { scheduledMeetings?: Array<Record<string, unknown>> }
+): LmsDatabase {
+  const rawCourses =
+    Array.isArray(parsed.courses) && parsed.courses.length > 0 ? parsed.courses : SEED_COURSES;
+  const rawRoutineSlots =
+    Array.isArray(parsed.routineSlots) && parsed.routineSlots.length > 0
+      ? parsed.routineSlots
+      : SEED_ROUTINE_SLOTS;
+  const routineSlots = rawRoutineSlots.map((slot) => {
+    const cleaned: RoutineSlot = {
+      id: slot.id,
+      day: slot.day,
+      timeSlot: slot.timeSlot,
+      track: slot.track,
+      subject:
+        slot.id === 'rtn-shs-thu' && slot.subject.includes('Integrated Science')
+          ? slot.subject.replace(/Integrated Science/g, 'General Science')
+          : slot.subject,
+      activityType: slot.activityType,
+      title: slot.title,
+      lmsPath: slot.lmsPath,
+      instructorName: slot.instructorName,
+      classroomId: slot.classroomId,
+      classroomJoinPath: slot.classroomJoinPath,
+      classroomScheduledAt: slot.classroomScheduledAt,
+    };
+    return cleaned;
+  });
+
+  // Safe one-way migration of any legacy scheduled meeting entries into B.H.G Virtual Classrooms
+  const existingClassrooms: VirtualClassroom[] = Array.isArray(parsed.virtualClassrooms)
+    ? parsed.virtualClassrooms.map((c) => ({
+        ...c,
+        assignedTeacherIds: Array.isArray(c.assignedTeacherIds) ? c.assignedTeacherIds : [],
+        teacherNames: Array.isArray(c.teacherNames) ? c.teacherNames : [],
+        recipientUserIds: Array.isArray(c.recipientUserIds) ? c.recipientUserIds : [],
+        admittedStudentIds: Array.isArray(c.admittedStudentIds) ? c.admittedStudentIds : [],
+        mutedParticipantIds: Array.isArray(c.mutedParticipantIds) ? c.mutedParticipantIds : [],
+        cameraBlockedParticipantIds: Array.isArray(c.cameraBlockedParticipantIds)
+          ? c.cameraBlockedParticipantIds
+          : [],
+        raisedHandParticipantIds: Array.isArray(c.raisedHandParticipantIds) ? c.raisedHandParticipantIds : [],
+        removedParticipantIds: Array.isArray(c.removedParticipantIds) ? c.removedParticipantIds : [],
+        maxParticipants: typeof c.maxParticipants === 'number' ? c.maxParticipants : 100,
+      }))
+    : [];
+
+  if (existingClassrooms.length === 0 && Array.isArray(parsed.scheduledMeetings) && parsed.scheduledMeetings.length > 0) {
+    for (const legacy of parsed.scheduledMeetings) {
+      const legacyId =
+        typeof legacy.id === 'string' && legacy.id
+          ? legacy.id
+          : `cls-${crypto.randomBytes(4).toString('hex')}`;
+      const roomId = legacyId.startsWith('cls-') ? legacyId : `cls-${legacyId}`;
+      existingClassrooms.push({
+        id: roomId,
+        roomName: `bhg-${roomId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+        joinPath: `/classroom?room=${encodeURIComponent(roomId)}`,
+        courseId: String(legacy.courseId || ''),
+        courseTitle: String(legacy.courseTitle || 'B.H.G Course'),
+        subjectName: String(legacy.subjectName || 'General Subject'),
+        level: (legacy.level as VirtualClassroom['level']) || 'JHS / BECE',
+        className: typeof legacy.className === 'string' ? legacy.className : undefined,
+        category: typeof legacy.category === 'string' ? legacy.category : undefined,
+        programme: typeof legacy.programme === 'string' ? legacy.programme : undefined,
+        businessOption: typeof legacy.businessOption === 'string' ? legacy.businessOption : undefined,
+        topic: String(legacy.topic || 'Scheduled Live Lesson'),
+        date: String(legacy.date || new Date().toISOString().slice(0, 10)),
+        time: String(legacy.time || '16:00'),
+        startTimeIso: String(legacy.startTimeIso || new Date().toISOString()),
+        durationMinutes: Number(legacy.durationMinutes) || 60,
+        maxParticipants: 100,
+        status: 'scheduled',
+        reminderLeadMinutes:
+          (Number(legacy.reminderLeadMinutes) as VirtualClassroom['reminderLeadMinutes']) || 15,
+        remindAtIso: String(legacy.remindAtIso || new Date().toISOString()),
+        reminderStatus: legacy.reminderStatus === 'delivered' ? 'delivered' : 'scheduled',
+        deliveredAt: typeof legacy.deliveredAt === 'string' ? legacy.deliveredAt : undefined,
+        reminderId: typeof legacy.reminderId === 'string' ? legacy.reminderId : undefined,
+        assignedTeacherIds: [],
+        teacherNames: Array.isArray(legacy.teacherNames) ? legacy.teacherNames.map(String) : [],
+        studentCount: Number(legacy.studentCount) || 0,
+        teacherCount: Number(legacy.teacherCount) || 0,
+        recipientUserIds: Array.isArray(legacy.recipientUserIds) ? legacy.recipientUserIds.map(String) : [],
+        admittedStudentIds: [],
+        mutedParticipantIds: [],
+        cameraBlockedParticipantIds: [],
+        raisedHandParticipantIds: [],
+        removedParticipantIds: [],
+        createdByUserId: String(legacy.createdByUserId || 'admin'),
+        createdByName: String(legacy.createdByName || 'B.H.G Administration'),
+        createdAt: String(legacy.createdAt || new Date().toISOString()),
+        updatedAt: String(legacy.updatedAt || new Date().toISOString()),
+      });
+    }
+  }
+
+  const sanitizedReminders: LessonReminder[] = Array.isArray(parsed.reminders)
+    ? parsed.reminders.map((r) => ({
+        id: r.id,
+        classroomId: r.classroomId,
+        classroomJoinPath:
+          r.classroomJoinPath || (r.classroomId ? `/classroom?room=${encodeURIComponent(r.classroomId)}` : '/classroom'),
+        routineSlotId: r.routineSlotId,
+        routineDay: r.routineDay,
+        courseId: r.courseId,
+        matchedCourseIds: r.matchedCourseIds,
+        courseTitle: r.courseTitle,
+        subject: r.subject,
+        level: r.level,
+        className: r.className,
+        category: r.category,
+        programme: r.programme,
+        businessOption: r.businessOption,
+        lessonId: r.lessonId,
+        lessonTitle: r.lessonTitle,
+        scheduledTime: r.scheduledTime,
+        date: r.date,
+        time: r.time,
+        startTimeIso: r.startTimeIso,
+        durationMinutes: r.durationMinutes,
+        reminderLeadMinutes: r.reminderLeadMinutes,
+        remindAtIso: r.remindAtIso,
+        reminderStatus: r.reminderStatus,
+        deliveredAt: r.deliveredAt,
+        recipientUserIds: Array.isArray(r.recipientUserIds) ? r.recipientUserIds : [],
+        recipientEmails: Array.isArray(r.recipientEmails) ? r.recipientEmails : [],
+        teacherNames: Array.isArray(r.teacherNames) ? r.teacherNames : [],
+        studentCount: Number(r.studentCount) || 0,
+        teacherCount: Number(r.teacherCount) || 0,
+        studentReminderMessage: r.studentReminderMessage,
+        teacherReminderMessage: r.teacherReminderMessage,
+        readByUserIds: Array.isArray(r.readByUserIds) ? r.readByUserIds : [],
+        createdBy: r.createdBy,
+        createdAt: r.createdAt,
+      }))
+    : [];
+
+  return {
+    users: Array.isArray(parsed.users) ? parsed.users : [],
+    courses: mergeCoursesWithSeeds(rawCourses),
+    enrollments: Array.isArray(parsed.enrollments) ? parsed.enrollments : [],
+    assignments: Array.isArray(parsed.assignments) ? parsed.assignments : [],
+    discussions: Array.isArray(parsed.discussions) ? parsed.discussions : [],
+    liveSessions:
+      Array.isArray(parsed.liveSessions) && parsed.liveSessions.length > 0
+        ? parsed.liveSessions
+        : SEED_LIVE_SESSIONS,
+    liveMessages: Array.isArray(parsed.liveMessages) ? parsed.liveMessages : SEED_LIVE_MESSAGES,
+    admissions: Array.isArray(parsed.admissions) ? parsed.admissions : [],
+    examDates: Array.isArray(parsed.examDates) ? parsed.examDates : SEED_EXAM_DATES,
+    payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    routineSlots,
+    virtualClassrooms: existingClassrooms,
+    classroomAttendance: Array.isArray(parsed.classroomAttendance) ? parsed.classroomAttendance : [],
+    classroomMaterials: Array.isArray(parsed.classroomMaterials) ? parsed.classroomMaterials : [],
+    classroomMessages: Array.isArray(parsed.classroomMessages) ? parsed.classroomMessages : [],
+    reminders: sanitizedReminders,
+    teacherApplications: Array.isArray(parsed.teacherApplications) ? parsed.teacherApplications : [],
+    passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+    adminConfig: parsed.adminConfig && typeof parsed.adminConfig === 'object' ? parsed.adminConfig : {},
+  };
+}
+
+function readAndVerifyLocalDbFile(filePath: string): LmsDatabase | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const checksumPath = `${filePath}.sha256`;
+    if (fs.existsSync(checksumPath)) {
+      const expected = fs.readFileSync(checksumPath, 'utf-8').trim();
+      const actual = computeSha256(raw);
+      if (expected && actual !== expected) {
+        console.error(`[BHG-DB] Checksum mismatch detected on ${filePath}; attempting backup recovery.`);
+        return null;
+      }
+    }
+    const unwrapped = unwrapIntegrityEnvelope(raw, isValidPartialDbObject);
+    if ('reason' in unwrapped) {
+      console.error(`[BHG-DB] Integrity check failed on ${filePath}: ${unwrapped.reason}`);
+      return null;
+    }
+    return normalizeParsedDb(unwrapped.data);
+  } catch (err) {
+    console.error(`[BHG-DB] Failed reading ${filePath}:`, err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+function writeLocalDbWithIntegrity(db: LmsDatabase, skipRemote = false): void {
+  ensureDataDir();
+  const dataDir = resolveWritableDataDir();
+  const dbFile = getDbFilePath();
+  const serialized = JSON.stringify(db, null, 2);
+
+  const nowMs = Date.now();
+  const currentRecordCount = countCriticalRecords(db);
+  const shouldWriteBackup =
+    fs.existsSync(dbFile) &&
+    (lastLocalBackupMs === 0 ||
+      nowMs - lastLocalBackupMs >= 60_000 ||
+      currentRecordCount > lastBackedUpRecordCount);
+
+  if (shouldWriteBackup) {
+    try {
+      const prevRaw = fs.readFileSync(dbFile, 'utf-8');
+      if (prevRaw.length > 20) {
+        writeRotatingLocalBackup(dataDir, prevRaw, 8);
+        lastLocalBackupMs = nowMs;
+        lastBackedUpRecordCount = currentRecordCount;
+      }
+    } catch {
+      // non-fatal backup read failure
+    }
+  }
+
+  writeFileAtomically(dbFile, serialized);
+  writeFileAtomically(`${dbFile}.sha256`, computeSha256(serialized));
+  lastSavedAtIso = new Date().toISOString();
+  integrityOkFlag = true;
+
+  if (!skipRemote && isRemoteStorageConfigured()) {
+    const { raw } = wrapIntegrityEnvelope(db);
+    pendingRemoteWrite = pendingRemoteWrite
+      .then(async () => {
+        const current = await runRemoteKvCommand<string | null>(['GET', REMOTE_DB_KEY]);
+        if (current.ok && typeof current.result === 'string' && current.result.length > 20) {
+          await runRemoteKvCommand(['SET', REMOTE_BACKUP_LATEST_KEY, current.result]);
+        }
+        const saved = await runRemoteKvCommand(['SET', REMOTE_DB_KEY, raw]);
+        if ('error' in saved) {
+          lastStorageError = saved.error;
+          console.error('[BHG-DB] Remote KV write failed:', saved.error);
+        } else {
+          lastStorageError = null;
+          lastSavedAtIso = new Date().toISOString();
+        }
+      })
+      .catch((err) => {
+        lastStorageError = err instanceof Error ? err.message : 'Remote persistence error.';
+        console.error('[BHG-DB] Remote persistence queue error:', lastStorageError);
+      });
+  }
+}
+
 export function getDb(): LmsDatabase {
   if (cachedDb) {
     return cachedDb;
   }
   ensureDataDir();
-  if (!fs.existsSync(DB_FILE)) {
-    const initial = createInitialDb();
-    saveDb(initial);
-    cachedDb = initial;
+  const dataDir = resolveWritableDataDir();
+  const dbFile = getDbFilePath();
+
+  const primary = readAndVerifyLocalDbFile(dbFile);
+  if (primary) {
+    cachedDb = primary;
+    integrityOkFlag = true;
     return cachedDb;
   }
-  try {
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<LmsDatabase>;
-    const rawCourses =
-      Array.isArray(parsed.courses) && parsed.courses.length > 0 ? parsed.courses : SEED_COURSES;
-    const rawRoutineSlots =
-      Array.isArray(parsed.routineSlots) && parsed.routineSlots.length > 0
-        ? parsed.routineSlots
-        : SEED_ROUTINE_SLOTS;
-    const routineSlots = rawRoutineSlots.map((slot) =>
-      slot.id === 'rtn-shs-thu' && slot.subject.includes('Integrated Science')
-        ? { ...slot, subject: slot.subject.replace(/Integrated Science/g, 'General Science') }
-        : slot
-    );
-    cachedDb = {
-      users: Array.isArray(parsed.users) ? parsed.users : [],
-      courses: mergeCoursesWithSeeds(rawCourses),
-      enrollments: Array.isArray(parsed.enrollments) ? parsed.enrollments : [],
-      assignments: Array.isArray(parsed.assignments) ? parsed.assignments : [],
-      discussions: Array.isArray(parsed.discussions) ? parsed.discussions : [],
-      liveSessions:
-        Array.isArray(parsed.liveSessions) && parsed.liveSessions.length > 0
-          ? parsed.liveSessions
-          : SEED_LIVE_SESSIONS,
-      liveMessages: Array.isArray(parsed.liveMessages) ? parsed.liveMessages : SEED_LIVE_MESSAGES,
-      admissions: Array.isArray(parsed.admissions) ? parsed.admissions : [],
-      examDates: Array.isArray(parsed.examDates) ? parsed.examDates : SEED_EXAM_DATES,
-      payments: Array.isArray(parsed.payments) ? parsed.payments : [],
-      routineSlots,
-      scheduledMeetings: Array.isArray(parsed.scheduledMeetings) ? parsed.scheduledMeetings : [],
-      reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
-      teacherApplications: Array.isArray(parsed.teacherApplications) ? parsed.teacherApplications : [],
-      passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
-      zoomAuth: parsed.zoomAuth && typeof parsed.zoomAuth === 'object' ? parsed.zoomAuth : undefined,
-      adminConfig: parsed.adminConfig && typeof parsed.adminConfig === 'object' ? parsed.adminConfig : {},
-    };
-    return cachedDb;
-  } catch {
-    const initial = createInitialDb();
-    saveDb(initial);
-    cachedDb = initial;
+
+  // Automatic corruption self-healing: attempt newest valid backup before falling back to seed
+  const backups = listLocalBackupsNewestFirst(dataDir);
+  for (const backupPath of backups) {
+    const recovered = readAndVerifyLocalDbFile(backupPath);
+    if (recovered) {
+      console.warn(`[BHG-DB] Recovered database from verified backup: ${path.basename(backupPath)}`);
+      cachedDb = recovered;
+      writeLocalDbWithIntegrity(recovered, true);
+      return cachedDb;
+    }
+  }
+
+  // Check bundled seed file if running in a fresh writable dir
+  const bundledFile = path.join(BUNDLED_DATA_DIR, 'bhg-lms.json');
+  if (bundledFile !== dbFile) {
+    const fromBundle = readAndVerifyLocalDbFile(bundledFile);
+    if (fromBundle) {
+      cachedDb = fromBundle;
+      writeLocalDbWithIntegrity(fromBundle, true);
+      return cachedDb;
+    }
+  }
+
+  const initial = createInitialDb();
+  writeLocalDbWithIntegrity(initial, true);
+  cachedDb = initial;
+  return cachedDb;
+}
+
+export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
+  if (!isRemoteStorageConfigured()) {
+    return getDb();
+  }
+
+  // Wait for any in-flight remote write from this process before reading
+  await pendingRemoteWrite;
+
+  const nowMs = Date.now();
+  // On serverless (VERCEL=1), always refresh if >1500ms stale so multi-instance reads stay fresh
+  const freshnessWindowMs = process.env.VERCEL === '1' ? 1500 : 10_000;
+  if (!force && cachedDb && nowMs - lastHydratedAtMs < freshnessWindowMs) {
     return cachedDb;
   }
+
+  const remote = await runRemoteKvCommand<string | null>(['GET', REMOTE_DB_KEY]);
+  if ('error' in remote) {
+    lastStorageError = remote.error;
+    return getDb();
+  }
+
+  if (typeof remote.result === 'string' && remote.result.length > 2) {
+    const unwrapped = unwrapIntegrityEnvelope(remote.result, isValidPartialDbObject);
+    if (!('reason' in unwrapped)) {
+      const normalized = normalizeParsedDb(unwrapped.data);
+      cachedDb = normalized;
+      lastHydratedAtIso = new Date().toISOString();
+      lastHydratedAtMs = Date.now();
+      lastStorageError = null;
+      integrityOkFlag = true;
+      // Keep local mirror synced without re-triggering remote write
+      try {
+        writeLocalDbWithIntegrity(normalized, true);
+      } catch {
+        // non-fatal mirror error
+      }
+      return normalized;
+    }
+
+    // Primary remote key corrupted — attempt automatic restore from remote backup
+    console.error('[BHG-DB] Primary remote KV payload failed integrity check; attempting backup restore:', unwrapped.reason);
+    const backup = await runRemoteKvCommand<string | null>(['GET', REMOTE_BACKUP_LATEST_KEY]);
+    if (backup.ok && typeof backup.result === 'string') {
+      const recovered = unwrapIntegrityEnvelope(backup.result, isValidPartialDbObject);
+      if (!('reason' in recovered)) {
+        const normalized = normalizeParsedDb(recovered.data);
+        cachedDb = normalized;
+        lastHydratedAtIso = new Date().toISOString();
+        lastHydratedAtMs = Date.now();
+        lastStorageError = 'Recovered primary cloud DB from latest verified cloud backup.';
+        await runRemoteKvCommand(['SET', REMOTE_DB_KEY, backup.result]);
+        return normalized;
+      }
+    }
+    integrityOkFlag = false;
+    lastStorageError = unwrapped.reason;
+    return getDb();
+  }
+
+  // First-time non-destructive migration: remote store is empty; migrate existing local/bundled DB using SET NX
+  const localDb = getDb();
+  if (!remoteSeedChecked) {
+    remoteSeedChecked = true;
+    const { raw } = wrapIntegrityEnvelope(localDb);
+    const nxResult = await runRemoteKvCommand<string | null>(['SET', REMOTE_DB_KEY, raw, 'NX']);
+    if (nxResult.ok && nxResult.result === 'OK') {
+      await runRemoteKvCommand(['SET', REMOTE_BACKUP_INITIAL_KEY, raw, 'NX']);
+      lastHydratedAtIso = new Date().toISOString();
+      lastHydratedAtMs = Date.now();
+      lastStorageError = null;
+    } else if (nxResult.ok && nxResult.result === null) {
+      // Another instance seeded concurrently — hydrate its authoritative data cleanly
+      return hydrateDbFromRemote(true);
+    }
+  }
+  return localDb;
+}
+
+export async function flushPendingDbWrites(): Promise<void> {
+  await pendingRemoteWrite;
 }
 
 export function saveDb(db: LmsDatabase): void {
-  ensureDataDir();
+  if (!isValidPartialDbObject(db)) {
+    integrityOkFlag = false;
+    throw new Error('Refusing to persist invalid database structure.');
+  }
   cachedDb = db;
-  const tmpPath = `${DB_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, DB_FILE);
+  writeLocalDbWithIntegrity(db, false);
 }
 
 export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
