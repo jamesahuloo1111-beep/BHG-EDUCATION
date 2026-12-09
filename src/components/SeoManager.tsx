@@ -53,6 +53,16 @@ const ROUTE_SEO_MAP: Record<string, RouteSeoMeta> = {
     description:
       'Request vetted one-on-one home tutors nationwide across all 16 regions of Ghana through By His Grace (B.H.G) Education Consult.',
   },
+  '/classroom': {
+    title: 'Live Virtual Classroom — B.H.G Education Consult',
+    description:
+      'Join live interactive B.H.G Virtual Classrooms with two-way video, audio-only mode, interactive whiteboard, and shared lesson notes.',
+  },
+  '/meetings': {
+    title: 'Group Video Calls & Meetings — B.H.G Education Consult',
+    description:
+      'Host instant group video calls, staff meetings, and student consultations with live ringing alerts on B.H.G Education Consult.',
+  },
   '/service/online-tuition': {
     title: 'Online Virtual Admission — B.H.G Education Consult',
     description:

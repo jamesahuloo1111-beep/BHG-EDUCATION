@@ -311,10 +311,54 @@ export type VirtualClassroomStatus = 'scheduled' | 'live' | 'ended';
 
 export type ClassroomJoinMode = 'video' | 'audio_only';
 
+export type MeetingSessionKind = 'classroom' | 'meeting' | 'group_call';
+
+export type MeetingInviteStatus = 'invited' | 'ringing' | 'accepted' | 'declined';
+
+export interface MeetingParticipantSummary {
+  id: string;
+  name: string;
+  role: UserRole;
+  gradeLevel?: string;
+}
+
+export interface MeetingInviteResponse {
+  status: MeetingInviteStatus;
+  updatedAt: string;
+}
+
+export interface MeetingDirectoryEntry {
+  id: string;
+  name: string;
+  role: UserRole;
+  gradeLevel: string;
+  subjectSpecialization?: string;
+  teacherStatus?: TeacherVerificationStatus;
+}
+
+export interface IncomingCallSummary {
+  meetingId: string;
+  topic: string;
+  meetingPurpose: string;
+  sessionKind: MeetingSessionKind;
+  callerUserId: string;
+  callerName: string;
+  invitedCount: number;
+  allowAudioOnly: boolean;
+  ringStartedAt: string;
+  joinPath: string;
+}
+
 export interface VirtualClassroom {
   id: string;
   roomName: string;
   joinPath: string;
+  sessionKind?: MeetingSessionKind;
+  meetingPurpose?: string;
+  invitedUserIds?: string[];
+  invitedParticipantSummaries?: MeetingParticipantSummary[];
+  inviteResponses?: Record<string, MeetingInviteResponse>;
+  ringStartedAt?: string;
   courseId: string;
   courseTitle: string;
   subjectName: string;

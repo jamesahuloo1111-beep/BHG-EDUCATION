@@ -14,12 +14,14 @@ import type {
   CourseCategory,
   Enrollment,
   ExamDate,
+  IncomingCallSummary,
   Lesson,
   LessonDiscussion,
   LessonReminder,
   LevelTrack,
   LiveChatMessage,
   LiveSession,
+  MeetingDirectoryEntry,
   PaymentMethod,
   PaymentTransaction,
   PublicPasswordResetRequest,
@@ -702,11 +704,16 @@ export const api = {
       classrooms: Array<
         VirtualClassroom & {
           presentCount: number;
+          activeParticipants: number;
           totalAttendanceCount: number;
+          totalAttendanceRecords: number;
           materialsCount: number;
           messagesCount: number;
         }
       >;
+      liveCount: number;
+      scheduledCount: number;
+      endedCount: number;
       recentAttendance: ClassroomAttendanceRecord[];
     }>('/api/admin/classrooms/monitor'),
 
@@ -838,5 +845,58 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  getMeetingDirectory: () =>
+    apiFetch<{
+      people: MeetingDirectoryEntry[];
+      counts: { teachers: number; students: number; admins: number };
+    }>('/api/meetings/directory'),
+
+  getIncomingCalls: () =>
+    apiFetch<{ incomingCalls: IncomingCallSummary[]; liveInvitedCount: number }>('/api/meetings/incoming'),
+
+  createMeeting: (body: {
+    mode: 'instant' | 'scheduled';
+    topic?: string;
+    meetingPurpose?: string;
+    description?: string;
+    audiencePreset?: 'selected' | 'all_teachers' | 'all_students' | 'all_staff_and_students';
+    invitedUserIds: string[];
+    date?: string;
+    time?: string;
+    durationMinutes?: number;
+    allowAudioOnly?: boolean;
+  }) =>
+    apiFetch<{ meeting: VirtualClassroom; reminder: LessonReminder }>('/api/meetings', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  inviteToMeeting: (meetingId: string, userIds: string[], ringNow = true) =>
+    apiFetch<{ meeting: VirtualClassroom; addedCount: number }>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/invite`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ userIds, ringNow }),
+      }
+    ),
+
+  ringMeetingParticipants: (meetingId: string, userIds?: string[]) =>
+    apiFetch<{ meeting: VirtualClassroom; rungCount: number }>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/ring`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ userIds }),
+      }
+    ),
+
+  respondToMeeting: (meetingId: string, response: 'accepted' | 'declined') =>
+    apiFetch<{ meeting: VirtualClassroom; response: 'accepted' | 'declined' }>(
+      `/api/meetings/${encodeURIComponent(meetingId)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ response }),
+      }
+    ),
 };
 

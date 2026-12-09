@@ -495,6 +495,12 @@ export const TeacherDashboardPage: React.FC = () => {
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <Link
+              to="/meetings"
+              className="min-h-11 inline-flex items-center gap-1.5 bg-brand-gold hover:bg-brand-gold-light text-brand-navy px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Video className="w-3.5 h-3.5" /> Group Calls &amp; Meetings
+            </Link>
+            <Link
               to="/teacher/schedule"
               className="min-h-11 inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >

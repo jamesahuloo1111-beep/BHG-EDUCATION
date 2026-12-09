@@ -365,7 +365,7 @@ export const AdminConsolePage: React.FC = () => {
       setExamDates(Array.isArray(exRes?.examDates) ? exRes.examDates : []);
       setRoutineSlots(Array.isArray(rtnRes?.routineSlots) ? rtnRes.routineSlots : []);
       setReminders(Array.isArray(remRes?.reminders) ? remRes.reminders : []);
-      if (mStatRes) setMediaStatus(mStatRes);
+      if (mStatRes?.status) setMediaStatus(mStatRes.status);
       setVirtualClassrooms(Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []);
       if (monRes) setClassroomMonitor(monRes);
       if (user?.role === 'admin') {
@@ -1478,6 +1478,12 @@ export const AdminConsolePage: React.FC = () => {
 
         {/* Console Tabs */}
         <div className="inline-flex flex-wrap gap-1 p-1 bg-white border border-brand-navy/10 rounded-xl">
+          <Link
+            to="/meetings"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-brand-navy hover:bg-brand-gold transition-colors whitespace-nowrap shrink-0"
+          >
+            <Phone className="w-3.5 h-3.5" /> Group Calls &amp; Meetings
+          </Link>
           {!isAdmin && (
             <Link
               to="/teacher/schedule"
@@ -2634,6 +2640,14 @@ export const AdminConsolePage: React.FC = () => {
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {!teacher.isSuspended && (
+                                  <Link
+                                    to={`/meetings?invite=${encodeURIComponent(teacher.id)}`}
+                                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-navy hover:bg-brand-gold text-white text-xs font-semibold transition-colors"
+                                  >
+                                    <Video className="w-3.5 h-3.5" /> Video Call
+                                  </Link>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2785,17 +2799,25 @@ export const AdminConsolePage: React.FC = () => {
                                 </div>
                               </div>
 
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setStudentSearch(st.name);
-                                  setAccessFilter('all');
-                                  setTab('access');
-                                }}
-                                className="min-h-[40px] px-3.5 py-2 rounded-lg border border-brand-navy/20 bg-white hover:border-brand-navy text-xs font-semibold text-brand-navy transition-colors shrink-0"
-                              >
-                                Manage Subject Access
-                              </button>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <Link
+                                  to={`/meetings?invite=${encodeURIComponent(st.id)}`}
+                                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-brand-navy hover:bg-brand-gold text-white text-xs font-semibold transition-colors"
+                                >
+                                  <Video className="w-3.5 h-3.5" /> Video Call
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStudentSearch(st.name);
+                                    setAccessFilter('all');
+                                    setTab('access');
+                                  }}
+                                  className="min-h-[40px] px-3.5 py-2 rounded-lg border border-brand-navy/20 bg-white hover:border-brand-navy text-xs font-semibold text-brand-navy transition-colors shrink-0"
+                                >
+                                  Manage Subject Access
+                                </button>
+                              </div>
                             </div>
 
                             <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-white p-4 rounded-xl border border-brand-navy/10">
@@ -4549,13 +4571,22 @@ export const AdminConsolePage: React.FC = () => {
                             {sendingClassroomReminderId === cls.id ? 'Sending...' : 'Remind'}
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditScheduleForm(cls)}
-                            className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-gold px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" /> Edit
-                          </button>
+                          {cls.sessionKind === 'meeting' || cls.sessionKind === 'group_call' ? (
+                            <Link
+                              to={`/meetings?room=${encodeURIComponent(cls.id)}`}
+                              className="inline-flex items-center gap-1 border border-brand-gold bg-white hover:bg-brand-gold/10 px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
+                            >
+                              <Video className="w-3.5 h-3.5 text-brand-gold" /> Manage Meeting
+                            </Link>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditScheduleForm(cls)}
+                              className="inline-flex items-center gap-1 border border-brand-navy/20 bg-white hover:border-brand-gold px-3 py-1.5 rounded-lg text-xs font-semibold text-brand-navy transition-colors"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" /> Edit
+                            </button>
+                          )}
 
                           {!isConfirmingDelete ? (
                             <button

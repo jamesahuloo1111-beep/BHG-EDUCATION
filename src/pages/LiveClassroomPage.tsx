@@ -133,7 +133,10 @@ export const LiveClassroomPage: React.FC = () => {
     }
     try {
       const res = await api.getVirtualClassrooms();
-      const list = Array.isArray(res.classrooms) ? res.classrooms : [];
+      const rawList = Array.isArray(res.classrooms) ? res.classrooms : [];
+      const list = rawList.filter(
+        (c) => (c.sessionKind !== 'meeting' && c.sessionKind !== 'group_call') || c.id === requestedRoomId
+      );
       setClassrooms(list);
       setClassroomLoadError('');
       if (requestedRoomId) {
@@ -618,6 +621,7 @@ export const LiveClassroomPage: React.FC = () => {
             {activeClassroom &&
               (mediaStatus?.livekitConfigured ? (
                 <LiveKitStage
+                  key={activeClassroom.id}
                   classroom={activeClassroom}
                   user={user}
                   initialJoinMode={requestedMode}
@@ -634,6 +638,7 @@ export const LiveClassroomPage: React.FC = () => {
                 />
               ) : (
                 <NativeWebRtcStage
+                  key={activeClassroom.id}
                   classroom={activeClassroom}
                   user={user}
                   initialJoinMode={requestedMode}

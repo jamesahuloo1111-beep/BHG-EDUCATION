@@ -114,6 +114,16 @@ export const Navbar: React.FC = () => {
             Live Classes
           </Link>
           <Link
+            to="/meetings"
+            className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 ${
+              isActive('/meetings')
+                ? 'text-brand-navy border-brand-gold'
+                : 'text-brand-navy/70 border-transparent hover:text-brand-navy hover:border-brand-gold/40'
+            }`}
+          >
+            Meetings
+          </Link>
+          <Link
             to="/service/bece"
             className={`text-sm font-medium transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 ${
               isActive('/service')
@@ -166,6 +176,9 @@ export const Navbar: React.FC = () => {
           </Link>
           <Link to="/classroom" onClick={() => setIsOpen(false)} className="block py-2 text-sm font-medium text-brand-navy">
             Live Classes
+          </Link>
+          <Link to="/meetings" onClick={() => setIsOpen(false)} className="block py-2 text-sm font-medium text-brand-navy">
+            Group Calls &amp; Meetings
           </Link>
           <Link to="/service/bece" onClick={() => setIsOpen(false)} className="block py-2 text-sm font-medium text-brand-navy">
             BECE Registration
@@ -238,6 +251,11 @@ export const Footer: React.FC = () => (
             <li>
               <Link to="/classroom" className="hover:text-brand-gold transition-colors">
                 Live Virtual Classroom
+              </Link>
+            </li>
+            <li>
+              <Link to="/meetings" className="hover:text-brand-gold transition-colors">
+                Group Video Calls &amp; Meetings
               </Link>
             </li>
             <li>

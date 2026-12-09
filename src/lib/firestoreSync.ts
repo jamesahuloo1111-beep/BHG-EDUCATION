@@ -19,6 +19,7 @@ import type {
 } from '../types/lms';
 
 export async function ensureFirestoreUserProfile(bhgUser: PublicUser | null): Promise<void> {
+  if (!auth || !db) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified || !bhgUser) return;
   const uid = fbUser.uid;
@@ -51,6 +52,7 @@ export async function syncClassroomToFirestore(
   classroom: VirtualClassroom,
   bhgUser: PublicUser | null
 ): Promise<boolean> {
+  if (!auth || !db) return false;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified || !bhgUser) return false;
   const isStaffHost =
@@ -106,6 +108,7 @@ export async function ensureFirestoreClassroomRosterMember(
   classroom: VirtualClassroom,
   bhgUser: PublicUser | null
 ): Promise<boolean> {
+  if (!auth || !db) return false;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified || !bhgUser) return false;
   if (classroom.status === 'ended') return false;
@@ -162,6 +165,7 @@ export async function syncMaterialToFirestore(
   material: ClassroomMaterial,
   bhgUser: PublicUser | null
 ): Promise<void> {
+  if (!auth || !db) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified || !bhgUser) return;
   const cid = toFirestoreSafeId(classroomId);
@@ -192,6 +196,7 @@ export async function syncMessageToFirestore(
   message: ClassroomChatMessage,
   bhgUser: PublicUser | null
 ): Promise<void> {
+  if (!auth || !db) return;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified || !bhgUser) return;
   const cid = toFirestoreSafeId(classroomId);
@@ -224,6 +229,7 @@ export function subscribeFirestoreClassroomMessages(
   classroomId: string,
   onMessages: (items: Array<{ id: string; senderName: string; senderRole: string; kind: string; text: string }>) => void
 ): Unsubscribe | null {
+  if (!auth || !db) return null;
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.emailVerified) return null;
   const cid = toFirestoreSafeId(classroomId);

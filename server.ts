@@ -3899,6 +3899,8 @@ export async function createApp(): Promise<express.Express> {
       { path: '/ceo/james-nii-trebi-ahuloo', priority: '0.95', changefreq: 'monthly' },
       { path: '/courses', priority: '0.9', changefreq: 'weekly' },
       { path: '/packages', priority: '0.85', changefreq: 'monthly' },
+      { path: '/classroom', priority: '0.85', changefreq: 'weekly' },
+      { path: '/meetings', priority: '0.8', changefreq: 'weekly' },
       { path: '/become-a-teacher', priority: '0.8', changefreq: 'monthly' },
       { path: '/service/bece', priority: '0.8', changefreq: 'monthly' },
       { path: '/service/home-tuition', priority: '0.8', changefreq: 'monthly' },

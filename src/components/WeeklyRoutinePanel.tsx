@@ -67,6 +67,14 @@ export const WeeklyRoutinePanel: React.FC<WeeklyRoutinePanelProps> = ({ trackFil
     };
   }, [lockedTrack, selectedTrack, user?.id]);
 
+  const activeTrack = lockedTrack || selectedTrack;
+
+  const visibleSlots = useMemo(() => {
+    const byTrack = slots.filter((s) => s.track === activeTrack);
+    const byDay = selectedDay === 'All' ? byTrack : byTrack.filter((s) => s.day === selectedDay);
+    return [...byDay].sort((a, b) => DAYS_ORDER.indexOf(a.day) - DAYS_ORDER.indexOf(b.day));
+  }, [slots, activeTrack, selectedDay]);
+
   if (!user) {
     return (
       <section
@@ -91,14 +99,6 @@ export const WeeklyRoutinePanel: React.FC<WeeklyRoutinePanelProps> = ({ trackFil
       </section>
     );
   }
-
-  const activeTrack = lockedTrack || selectedTrack;
-
-  const visibleSlots = useMemo(() => {
-    const byTrack = slots.filter((s) => s.track === activeTrack);
-    const byDay = selectedDay === 'All' ? byTrack : byTrack.filter((s) => s.day === selectedDay);
-    return [...byDay].sort((a, b) => DAYS_ORDER.indexOf(a.day) - DAYS_ORDER.indexOf(b.day));
-  }, [slots, activeTrack, selectedDay]);
 
   return (
     <section

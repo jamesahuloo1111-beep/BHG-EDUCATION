@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter as Router, Link, Route, Routes } from 'react-router-dom';
 import { AppErrorBoundary } from './components/ErrorBoundary';
+import { IncomingCallBanner } from './components/IncomingCallBanner';
 import { Footer, Navbar, ScrollToTop } from './components/Layout';
 import { SeoManager } from './components/SeoManager';
 import { AuthProvider } from './context/AuthContext';
@@ -13,6 +14,7 @@ import { HomePage } from './pages/HomePage';
 import { LeadershipPage } from './pages/LeadershipPage';
 import { LiveClassroomPage } from './pages/LiveClassroomPage';
 import { LoginPage } from './pages/LoginPage';
+import { MeetingsPage } from './pages/MeetingsPage';
 import { PackagesPage } from './pages/PackagesPage';
 import { BECERegistrationPage, HomeTuitionPage, OnlineTuitionPage } from './pages/ServiceForms';
 import { StudentPortalPage } from './pages/StudentPortalPage';
@@ -59,6 +61,7 @@ export default function App() {
             <div className="min-h-screen selection:bg-brand-gold selection:text-white bg-brand-offwhite flex flex-col">
               <ScrollToTop />
               <Navbar />
+              <IncomingCallBanner />
               <main className="flex-grow">
                 <Routes>
                   <Route path="/" element={<HomePage />} />
@@ -69,6 +72,7 @@ export default function App() {
                   <Route path="/courses/:courseId" element={<CourseDetailPage />} />
                   <Route path="/learn/:courseId" element={<CoursePlayerPage />} />
                   <Route path="/classroom" element={<LiveClassroomPage />} />
+                  <Route path="/meetings" element={<MeetingsPage />} />
                   <Route path="/portal" element={<StudentPortalPage />} />
                   <Route path="/admin" element={<AdminConsolePage />} />
                   <Route path="/teacher" element={<TeacherDashboardPage />} />

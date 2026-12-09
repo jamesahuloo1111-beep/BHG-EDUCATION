@@ -22,7 +22,8 @@ function resolveInitialSection(rawTab: string | null): PortalSection {
 
 export const LoginPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const redirect = searchParams.get('redirect') || '';
+  const rawRedirect = searchParams.get('redirect') || '';
+  const redirect = rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
   const tabParam = searchParams.get('tab');
   const resetTokenParam = searchParams.get('resetToken') || '';
   const emailParam = searchParams.get('email') || '';

@@ -48,8 +48,13 @@ import type {
   ClassroomJoinMode,
   ClassroomMaterial,
   Course,
+  IncomingCallSummary,
   LessonReminder,
   LevelTrack,
+  MeetingDirectoryEntry,
+  MeetingInviteResponse,
+  MeetingParticipantSummary,
+  MeetingSessionKind,
   PublicUser,
   ReminderLeadMinutes,
   RoutineDay,
@@ -196,10 +201,24 @@ export function registerVirtualClassroomRoutes(
       if (isUserClassroomHost(db, classroom, session)) {
         return { allowed: true, isHost: true };
       }
+      if (classroom.removedParticipantIds.includes(session.userId)) {
+        return {
+          allowed: false,
+          isHost: false,
+          reason: 'You were removed from this session by the host or administrator.',
+        };
+      }
+      const isMeetingInvite =
+        (Array.isArray(classroom.invitedUserIds) && classroom.invitedUserIds.includes(session.userId)) ||
+        ((classroom.sessionKind === 'meeting' || classroom.sessionKind === 'group_call') &&
+          classroom.recipientUserIds.includes(session.userId));
+      if (isMeetingInvite) {
+        return { allowed: true, isHost: false };
+      }
       return {
         allowed: false,
         isHost: false,
-        reason: 'Teachers can only access virtual classrooms for subjects assigned to their profile.',
+        reason: 'Teachers can only access virtual classrooms for subjects assigned to their profile or meetings they were invited to.',
       };
     }
 
@@ -216,7 +235,10 @@ export function registerVirtualClassroomRoutes(
       return { allowed: false, isHost: false, reason: 'Student account not found.' };
     }
 
-    if (classroom.admittedStudentIds.includes(user.id)) {
+    if (
+      classroom.admittedStudentIds.includes(user.id) ||
+      (Array.isArray(classroom.invitedUserIds) && classroom.invitedUserIds.includes(user.id))
+    ) {
       return { allowed: true, isHost: false };
     }
 
@@ -233,7 +255,7 @@ export function registerVirtualClassroomRoutes(
     return {
       allowed: false,
       isHost: false,
-      reason: 'You must have active enrollment or verified subject access for this course to join this classroom.',
+      reason: 'You must have active enrollment, verified subject access, or a meeting invitation to join this session.',
     };
   }
 
@@ -1189,6 +1211,17 @@ export function registerVirtualClassroomRoutes(
     classroom.startedAt = nowIso;
     classroom.endedAt = undefined;
     classroom.updatedAt = nowIso;
+    if (classroom.sessionKind === 'meeting' || classroom.sessionKind === 'group_call') {
+      classroom.ringStartedAt = nowIso;
+      const responses: Record<string, MeetingInviteResponse> = { ...(classroom.inviteResponses || {}) };
+      for (const uid of classroom.invitedUserIds || []) {
+        if (uid === req.authUser!.userId) continue;
+        if (responses[uid]?.status !== 'accepted') {
+          responses[uid] = { status: 'ringing', updatedAt: nowIso };
+        }
+      }
+      classroom.inviteResponses = responses;
+    }
     await ensureLiveKitRoom(classroom.roomName, classroom.maxParticipants);
     saveDb(db);
     res.json({ classroom });
@@ -1381,6 +1414,27 @@ export function registerVirtualClassroomRoutes(
     } else {
       attendanceRecord.joinMode = joinMode;
     }
+    if (
+      Array.isArray(classroom.invitedUserIds) &&
+      classroom.invitedUserIds.includes(session.userId)
+    ) {
+      classroom.inviteResponses = {
+        ...(classroom.inviteResponses || {}),
+        [session.userId]: { status: 'accepted', updatedAt: nowIso },
+      };
+      classroom.updatedAt = nowIso;
+      const rsvpPayload = {
+        type: 'meeting:rsvp',
+        classroomId: classroom.id,
+        userId: session.userId,
+        userName: session.name,
+        status: 'accepted',
+        updatedAt: nowIso,
+      };
+      broadcastClassroomEvent(classroom.id, rsvpPayload);
+      void publishHttpSignalEvent(classroom.id, rsvpPayload);
+    }
+
     saveDb(db);
 
     const lkCfg = getLiveKitConfig();
@@ -2048,26 +2102,468 @@ export function registerVirtualClassroomRoutes(
             : [];
         const signalingParticipants = cls.status === 'live' ? getLiveSignalingParticipants(cls.id) : [];
         const httpParticipants = cls.status === 'live' ? await getHttpSignalPeers(cls.id) : [];
+        const activeCount = Math.max(
+          presentCount,
+          liveKitParticipants.length,
+          signalingParticipants.length,
+          httpParticipants.length
+        );
         return {
           ...cls,
-          presentCount: Math.max(
-            presentCount,
-            liveKitParticipants.length,
-            signalingParticipants.length,
-            httpParticipants.length
-          ),
+          presentCount: activeCount,
+          activeParticipants: activeCount,
           totalAttendanceCount: attendance.length,
+          totalAttendanceRecords: attendance.length,
           materialsCount: db.classroomMaterials.filter((m) => m.classroomId === cls.id).length,
           messagesCount: db.classroomMessages.filter((m) => m.classroomId === cls.id).length,
         };
       })
     );
 
+    const liveCount = classroomsWithStats.filter((c) => c.status === 'live').length;
+    const scheduledCount = classroomsWithStats.filter((c) => c.status === 'scheduled').length;
+    const endedCount = classroomsWithStats.filter((c) => c.status === 'ended').length;
+
     res.json({
       mediaStatus: liveKitStatus,
       classrooms: classroomsWithStats,
+      liveCount,
+      scheduledCount,
+      endedCount,
       recentAttendance: db.classroomAttendance.slice(0, 100),
     });
+  });
+
+  // --- Group Video Calls & Direct/Scheduled Meetings (Students & Teachers) ---
+  function buildCallableDirectory(
+    db: ReturnType<typeof getDb>,
+    excludeUserId: string
+  ): MeetingDirectoryEntry[] {
+    return db.users
+      .filter((u) => {
+        if (u.id === excludeUserId) return false;
+        if (u.isSuspended) return false;
+        if (u.role === 'instructor' && (u.teacherStatus || 'Pending Verification') !== 'Verified') {
+          return false;
+        }
+        return u.role === 'student' || u.role === 'instructor' || u.role === 'admin';
+      })
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        role: u.role,
+        gradeLevel: u.gradeLevel || (u.role === 'admin' ? 'Administration' : u.role === 'instructor' ? 'Faculty' : 'Student'),
+        subjectSpecialization: u.subjectSpecialization,
+        teacherStatus: u.teacherStatus,
+      }))
+      .sort((a, b) => {
+        const order = { admin: 0, instructor: 1, student: 2 };
+        if (order[a.role] !== order[b.role]) return order[a.role] - order[b.role];
+        return a.name.localeCompare(b.name);
+      });
+  }
+
+  app.get('/api/meetings/directory', requireVerifiedStaff, (req: ClassroomAuthRequest, res) => {
+    const db = getDb();
+    const people = buildCallableDirectory(db, req.authUser!.userId);
+    res.json({
+      people,
+      counts: {
+        teachers: people.filter((p) => p.role === 'instructor').length,
+        students: people.filter((p) => p.role === 'student').length,
+        admins: people.filter((p) => p.role === 'admin').length,
+      },
+    });
+  });
+
+  app.get('/api/meetings/incoming', requireAuth, (req: ClassroomAuthRequest, res) => {
+    const db = getDb();
+    const session = req.authUser!;
+    const incomingCalls: IncomingCallSummary[] = [];
+    let liveInvitedCount = 0;
+
+    for (const cls of db.virtualClassrooms) {
+      if (cls.status !== 'live') continue;
+      if (cls.sessionKind !== 'meeting' && cls.sessionKind !== 'group_call') continue;
+      if (cls.removedParticipantIds.includes(session.userId)) continue;
+      const invited = Array.isArray(cls.invitedUserIds) ? cls.invitedUserIds : [];
+      if (!invited.includes(session.userId)) continue;
+      liveInvitedCount += 1;
+      if (cls.createdByUserId === session.userId) continue;
+
+      const rsvp = cls.inviteResponses?.[session.userId]?.status;
+      if (rsvp === 'ringing') {
+        incomingCalls.push({
+          meetingId: cls.id,
+          topic: cls.topic,
+          meetingPurpose: cls.meetingPurpose || (cls.sessionKind === 'group_call' ? 'Group Video Call' : 'Meeting'),
+          sessionKind: cls.sessionKind,
+          callerUserId: cls.createdByUserId,
+          callerName: cls.createdByName,
+          invitedCount: invited.length,
+          allowAudioOnly: cls.allowAudioOnly !== false,
+          ringStartedAt: cls.ringStartedAt || cls.startedAt || cls.updatedAt,
+          joinPath: `/meetings?room=${encodeURIComponent(cls.id)}`,
+        });
+      }
+    }
+
+    incomingCalls.sort((a, b) => new Date(b.ringStartedAt).getTime() - new Date(a.ringStartedAt).getTime());
+    res.json({ incomingCalls, liveInvitedCount });
+  });
+
+  app.post('/api/meetings', requireVerifiedStaff, async (req: ClassroomAuthRequest, res) => {
+    const db = getDb();
+    const session = req.authUser!;
+    const mode = sanitizeText(req.body?.mode, 20) === 'scheduled' ? 'scheduled' : 'instant';
+    const topicInput = sanitizeText(req.body?.topic, 180);
+    const meetingPurpose = sanitizeText(req.body?.meetingPurpose, 80) || (mode === 'instant' ? 'Group Video Call' : 'Scheduled Meeting');
+    const description = sanitizeText(req.body?.description, 600);
+    const audiencePreset = sanitizeText(req.body?.audiencePreset, 40) || 'selected';
+    const durationMinutes = Math.max(15, Math.min(240, Number(req.body?.durationMinutes) || 45));
+    const allowAudioOnly = req.body?.allowAudioOnly !== false;
+    const rawIds: string[] = Array.isArray(req.body?.invitedUserIds)
+      ? req.body.invitedUserIds.map((x: unknown) => sanitizeText(x, 80)).filter(Boolean)
+      : [];
+
+    const directory = buildCallableDirectory(db, session.userId);
+    const directoryMap = new Map(directory.map((p) => [p.id, p]));
+    const selectedSet = new Set<string>();
+
+    if (audiencePreset === 'all_teachers') {
+      for (const p of directory) {
+        if (p.role === 'instructor') selectedSet.add(p.id);
+      }
+    } else if (audiencePreset === 'all_students') {
+      for (const p of directory) {
+        if (p.role === 'student') selectedSet.add(p.id);
+      }
+    } else if (audiencePreset === 'all_staff_and_students') {
+      for (const p of directory) {
+        selectedSet.add(p.id);
+      }
+    }
+
+    for (const uid of rawIds) {
+      if (directoryMap.has(uid)) {
+        selectedSet.add(uid);
+      }
+    }
+
+    const invitedParticipants: MeetingParticipantSummary[] = Array.from(selectedSet)
+      .map((uid) => directoryMap.get(uid))
+      .filter((p): p is MeetingDirectoryEntry => Boolean(p))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        role: p.role,
+        gradeLevel: p.gradeLevel,
+      }));
+
+    if (invitedParticipants.length === 0 && mode === 'instant') {
+      res.status(400).json({ error: 'Please select at least one student or teacher to call.' });
+      return;
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    let startDate = now;
+    let dateStr = nowIso.slice(0, 10);
+    let timeStr = nowIso.slice(11, 16);
+
+    if (mode === 'scheduled') {
+      const reqDate = sanitizeText(req.body?.date, 20);
+      const reqTime = sanitizeText(req.body?.time, 20);
+      const parsed = parseGhanaDateTime(reqDate, reqTime);
+      if (!parsed) {
+        res.status(400).json({ error: 'Please provide a valid meeting date (YYYY-MM-DD) and time (HH:MM, Ghana GMT).' });
+        return;
+      }
+      startDate = parsed;
+      dateStr = reqDate;
+      timeStr = reqTime;
+    }
+
+    const defaultTopic =
+      invitedParticipants.length === 1
+        ? `${meetingPurpose} with ${invitedParticipants[0].name}`
+        : `${meetingPurpose} (${invitedParticipants.length} participants)`;
+    const topic = topicInput.length >= 3 ? topicInput : defaultTopic;
+
+    const meetingId = `mtg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const roomName = `bhg-mtg-${meetingId.replace(/[^a-zA-Z0-9-]/g, '').toLowerCase()}`;
+    const sessionKind: MeetingSessionKind = mode === 'instant' ? 'group_call' : 'meeting';
+
+    const invitedUserIds = invitedParticipants.map((p) => p.id);
+    const invitedStudentIds = invitedParticipants.filter((p) => p.role === 'student').map((p) => p.id);
+    const invitedTeacherIds = invitedParticipants.filter((p) => p.role === 'instructor').map((p) => p.id);
+    const recipientUserIds = Array.from(new Set([session.userId, ...invitedUserIds]));
+
+    const inviteResponses: Record<string, MeetingInviteResponse> = {};
+    for (const uid of invitedUserIds) {
+      inviteResponses[uid] = {
+        status: mode === 'instant' ? 'ringing' : 'invited',
+        updatedAt: nowIso,
+      };
+    }
+
+    const classroom: VirtualClassroom = {
+      id: meetingId,
+      roomName,
+      joinPath: `/meetings?room=${meetingId}`,
+      sessionKind,
+      meetingPurpose,
+      invitedUserIds,
+      invitedParticipantSummaries: invitedParticipants,
+      inviteResponses,
+      ringStartedAt: mode === 'instant' ? nowIso : undefined,
+      courseId: '',
+      courseTitle: meetingPurpose,
+      subjectName: meetingPurpose,
+      level: 'SHS / WASSCE',
+      className: 'Group Call & Meeting',
+      topic,
+      description: description || undefined,
+      date: dateStr,
+      time: timeStr,
+      startTimeIso: startDate.toISOString(),
+      durationMinutes,
+      maxParticipants: MAX_CLASSROOM_PARTICIPANTS,
+      status: mode === 'instant' ? 'live' : 'scheduled',
+      startedAt: mode === 'instant' ? nowIso : undefined,
+      allowAudioOnly,
+      reminderLeadMinutes: 0,
+      remindAtIso: nowIso,
+      reminderStatus: 'delivered',
+      deliveredAt: nowIso,
+      assignedTeacherIds: [session.userId],
+      teacherNames: [session.name],
+      studentCount: invitedStudentIds.length,
+      teacherCount: invitedTeacherIds.length + (session.role === 'instructor' ? 1 : 0),
+      recipientUserIds,
+      admittedStudentIds: invitedStudentIds,
+      mutedParticipantIds: [],
+      cameraBlockedParticipantIds: [],
+      raisedHandParticipantIds: [],
+      removedParticipantIds: [],
+      createdByUserId: session.userId,
+      createdByName: session.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const scheduledLabel =
+      mode === 'instant' ? 'Live Now' : formatGhanaDateTimeLabel(startDate.toISOString(), durationMinutes);
+    const recipientEmails = invitedUserIds
+      .map((uid) => db.users.find((u) => u.id === uid)?.email)
+      .filter((e): e is string => Boolean(e));
+
+    const reminder: LessonReminder = {
+      id: `rem-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      classroomId: meetingId,
+      classroomJoinPath: classroom.joinPath,
+      courseId: '',
+      courseTitle: meetingPurpose,
+      subject: meetingPurpose,
+      level: 'SHS / WASSCE',
+      lessonId: meetingId,
+      lessonTitle: topic,
+      scheduledTime: scheduledLabel,
+      date: dateStr,
+      time: timeStr,
+      startTimeIso: startDate.toISOString(),
+      durationMinutes,
+      reminderLeadMinutes: 0,
+      remindAtIso: nowIso,
+      reminderStatus: 'delivered',
+      deliveredAt: nowIso,
+      recipientUserIds,
+      recipientEmails,
+      teacherNames: [session.name],
+      studentCount: invitedStudentIds.length,
+      teacherCount: invitedTeacherIds.length,
+      studentReminderMessage:
+        mode === 'instant'
+          ? `${session.name} is calling you into a live group video call: "${topic}". Join now in B.H.G Meetings.`
+          : `Meeting Invitation (${scheduledLabel}): ${session.name} invited you to "${topic}".`,
+      teacherReminderMessage:
+        mode === 'instant'
+          ? `${session.name} started a live staff/group video call: "${topic}". Join now in B.H.G Meetings.`
+          : `Meeting Invitation (${scheduledLabel}): ${session.name} invited you to "${topic}".`,
+      readByUserIds: [session.userId],
+      createdBy: session.name,
+      createdAt: nowIso,
+    };
+
+    classroom.reminderId = reminder.id;
+    db.virtualClassrooms.unshift(classroom);
+    db.reminders.unshift(reminder);
+
+    await ensureLiveKitRoom(classroom.roomName, classroom.maxParticipants);
+    saveDb(db);
+    res.status(201).json({ meeting: classroom, reminder });
+  });
+
+  app.post('/api/meetings/:meetingId/invite', requireVerifiedStaff, (req: ClassroomAuthRequest, res) => {
+    const db = getDb();
+    const session = req.authUser!;
+    const meeting = db.virtualClassrooms.find((c) => c.id === req.params.meetingId);
+    if (!meeting) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (!isUserClassroomHost(db, meeting, session)) {
+      res.status(403).json({ error: 'Only the meeting host or an administrator can invite participants.' });
+      return;
+    }
+
+    const rawIds: string[] = Array.isArray(req.body?.userIds)
+      ? req.body.userIds.map((x: unknown) => sanitizeText(x, 80)).filter(Boolean)
+      : [];
+    const ringNow = req.body?.ringNow !== false;
+    const directory = buildCallableDirectory(db, session.userId);
+    const directoryMap = new Map(directory.map((p) => [p.id, p]));
+    const nowIso = new Date().toISOString();
+
+    const invitedSet = new Set<string>(meeting.invitedUserIds || []);
+    const recipientSet = new Set<string>(meeting.recipientUserIds || []);
+    const admittedSet = new Set<string>(meeting.admittedStudentIds || []);
+    const removedSet = new Set<string>(meeting.removedParticipantIds || []);
+    const summariesMap = new Map<string, MeetingParticipantSummary>(
+      (meeting.invitedParticipantSummaries || []).map((s) => [s.id, s])
+    );
+    const responses: Record<string, MeetingInviteResponse> = { ...(meeting.inviteResponses || {}) };
+
+    let addedCount = 0;
+    for (const uid of rawIds) {
+      const person = directoryMap.get(uid);
+      if (!person) continue;
+      if (!invitedSet.has(uid)) addedCount += 1;
+      invitedSet.add(uid);
+      recipientSet.add(uid);
+      removedSet.delete(uid);
+      if (person.role === 'student') {
+        admittedSet.add(uid);
+      }
+      summariesMap.set(uid, {
+        id: person.id,
+        name: person.name,
+        role: person.role,
+        gradeLevel: person.gradeLevel,
+      });
+      if (responses[uid]?.status !== 'accepted') {
+        responses[uid] = {
+          status: meeting.status === 'live' && ringNow ? 'ringing' : 'invited',
+          updatedAt: nowIso,
+        };
+      }
+    }
+
+    meeting.invitedUserIds = Array.from(invitedSet);
+    meeting.recipientUserIds = Array.from(recipientSet);
+    meeting.admittedStudentIds = Array.from(admittedSet);
+    meeting.removedParticipantIds = Array.from(removedSet);
+    meeting.invitedParticipantSummaries = Array.from(summariesMap.values());
+    meeting.inviteResponses = responses;
+    meeting.studentCount = meeting.invitedParticipantSummaries.filter((p) => p.role === 'student').length;
+    meeting.teacherCount = meeting.invitedParticipantSummaries.filter((p) => p.role === 'instructor').length;
+    if (meeting.status === 'live' && ringNow) {
+      meeting.ringStartedAt = nowIso;
+    }
+    meeting.updatedAt = nowIso;
+
+    saveDb(db);
+    res.json({ meeting, addedCount });
+  });
+
+  app.post('/api/meetings/:meetingId/ring', requireVerifiedStaff, async (req: ClassroomAuthRequest, res) => {
+    const db = getDb();
+    const session = req.authUser!;
+    const meeting = db.virtualClassrooms.find((c) => c.id === req.params.meetingId);
+    if (!meeting) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    if (!isUserClassroomHost(db, meeting, session)) {
+      res.status(403).json({ error: 'Only the meeting host or an administrator can ring participants.' });
+      return;
+    }
+    if (meeting.status === 'ended') {
+      res.status(400).json({ error: 'This meeting has already ended.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (meeting.status === 'scheduled') {
+      meeting.status = 'live';
+      meeting.startedAt = nowIso;
+      await ensureLiveKitRoom(meeting.roomName, meeting.maxParticipants);
+    }
+
+    const targetIds: string[] = Array.isArray(req.body?.userIds) && req.body.userIds.length > 0
+      ? req.body.userIds.map((x: unknown) => sanitizeText(x, 80)).filter(Boolean)
+      : meeting.invitedUserIds || [];
+
+    const responses: Record<string, MeetingInviteResponse> = { ...(meeting.inviteResponses || {}) };
+    let rungCount = 0;
+    for (const uid of targetIds) {
+      if (uid === session.userId) continue;
+      if (!meeting.invitedUserIds?.includes(uid)) continue;
+      const isAlreadyPresent = db.classroomAttendance.some(
+        (a) => a.classroomId === meeting.id && a.userId === uid && a.status === 'present'
+      );
+      if (isAlreadyPresent) continue;
+      responses[uid] = { status: 'ringing', updatedAt: nowIso };
+      rungCount += 1;
+    }
+
+    meeting.inviteResponses = responses;
+    meeting.ringStartedAt = nowIso;
+    meeting.updatedAt = nowIso;
+    saveDb(db);
+    res.json({ meeting, rungCount });
+  });
+
+  app.post('/api/meetings/:meetingId/respond', requireAuth, (req: ClassroomAuthRequest, res) => {
+    const db = getDb();
+    const session = req.authUser!;
+    const meeting = db.virtualClassrooms.find((c) => c.id === req.params.meetingId);
+    if (!meeting) {
+      res.status(404).json({ error: 'Meeting not found.' });
+      return;
+    }
+    const access = canUserAccessClassroom(db, meeting, session);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'You are not invited to this meeting.' });
+      return;
+    }
+
+    const responseRaw = sanitizeText(req.body?.response, 20);
+    if (responseRaw !== 'accepted' && responseRaw !== 'declined') {
+      res.status(400).json({ error: 'Response must be accepted or declined.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    meeting.inviteResponses = {
+      ...(meeting.inviteResponses || {}),
+      [session.userId]: { status: responseRaw, updatedAt: nowIso },
+    };
+    meeting.updatedAt = nowIso;
+    saveDb(db);
+
+    const rsvpPayload = {
+      type: 'meeting:rsvp',
+      classroomId: meeting.id,
+      userId: session.userId,
+      userName: session.name,
+      status: responseRaw,
+      updatedAt: nowIso,
+    };
+    broadcastClassroomEvent(meeting.id, rsvpPayload);
+    void publishHttpSignalEvent(meeting.id, rsvpPayload);
+
+    res.json({ meeting, response: responseRaw });
   });
 
   return { processDueReminders, canUserAccessClassroom };

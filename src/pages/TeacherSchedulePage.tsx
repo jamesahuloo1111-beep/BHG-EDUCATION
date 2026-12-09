@@ -95,8 +95,12 @@ export const TeacherSchedulePage: React.FC = () => {
         api.getReminders().catch(() => ({ reminders: [] as LessonReminder[] })),
       ]);
       setCourses(Array.isArray(cRes?.courses) ? cRes.courses : []);
-      if (mStatRes) setMediaStatus(mStatRes);
-      setClassrooms(Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []);
+      if (mStatRes?.status) setMediaStatus(mStatRes.status);
+      setClassrooms(
+        (Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []).filter(
+          (c) => c.sessionKind !== 'meeting' && c.sessionKind !== 'group_call'
+        )
+      );
       setReminders(Array.isArray(rRes?.reminders) ? rRes.reminders : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load teacher classroom schedule.');
@@ -120,7 +124,9 @@ export const TeacherSchedulePage: React.FC = () => {
       try {
         const [rRes, clsRes] = await Promise.all([api.getReminders(), api.getVirtualClassrooms()]);
         const nextReminders = Array.isArray(rRes?.reminders) ? rRes.reminders : [];
-        const nextClassrooms = Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : [];
+        const nextClassrooms = (Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []).filter(
+          (c) => c.sessionKind !== 'meeting' && c.sessionKind !== 'group_call'
+        );
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           for (const rem of nextReminders) {
             if (rem.reminderStatus === 'delivered' && !notifiedIdsRef.current.has(rem.id)) {
