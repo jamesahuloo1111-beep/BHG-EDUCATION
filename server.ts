@@ -218,9 +218,9 @@ function hasCourseAccess(
 function sanitizeCourseForViewer(course: Course, hasFullAccess: boolean, includeAnswerKeys = false): Course {
   return {
     ...course,
-    modules: course.modules.map((mod) => ({
+    modules: (Array.isArray(course.modules) ? course.modules : []).map((mod) => ({
       ...mod,
-      lessons: mod.lessons.map((les) => {
+      lessons: (Array.isArray(mod.lessons) ? mod.lessons : []).map((les) => {
         const unlocked = hasFullAccess || Boolean(les.isFreePreview);
         if (!unlocked) {
           return {
@@ -240,7 +240,7 @@ function sanitizeCourseForViewer(course: Course, hasFullAccess: boolean, include
           classroomJoinPath: hasFullAccess ? les.classroomJoinPath : undefined,
           classroomScheduledAt: hasFullAccess ? les.classroomScheduledAt : undefined,
           isLocked: false,
-          quizQuestions: les.quizQuestions
+          quizQuestions: Array.isArray(les.quizQuestions)
             ? les.quizQuestions.map((q) =>
                 includeAnswerKeys
                   ? {
@@ -345,7 +345,22 @@ function getAllLessonIds(course: Course): string[] {
 const isServerlessEnvironment =
   process.env.VERCEL === '1' || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
 
-export async function createApp(): Promise<express.Express> {
+function resolvePublicBaseUrl(req: Request): string {
+  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
+    return envUrl;
+  }
+  const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'https';
+  const host =
+    (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.get('host') ||
+    process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+    process.env.VERCEL_URL?.trim() ||
+    'localhost:3000';
+  return `${proto}://${host}`;
+}
+
+export function createServerlessApp(): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -383,8 +398,7 @@ export async function createApp(): Promise<express.Express> {
   app.use('/api/teacher/ai-generate-questions', express.json({ limit: '24mb' }));
   app.use(express.json({ limit: '1mb' }));
 
-  // Initial hydration on boot (non-destructive migration if remote KV is configured)
-  await hydrateDbFromRemote(true);
+  let initialRemoteHydrationDone = false;
 
   // Serverless-safe remote DB hydration & flush middleware for /api/*
   app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
@@ -394,8 +408,10 @@ export async function createApp(): Promise<express.Express> {
         const isMutation =
           !isSignalRelay &&
           (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE');
-        // Force fresh read before mutations so concurrent Vercel lambdas never overwrite newer cloud data
-        await hydrateDbFromRemote(isMutation);
+        const forceRefresh = !initialRemoteHydrationDone || isMutation;
+        // Force fresh read on first invocation and before mutations so concurrent Vercel lambdas never overwrite newer cloud data
+        await hydrateDbFromRemote(forceRefresh);
+        initialRemoteHydrationDone = true;
 
         if (isMutation) {
           const origJson = res.json.bind(res);
@@ -1043,9 +1059,9 @@ export async function createApp(): Promise<express.Express> {
     if (q) {
       list = list.filter(
         (c) =>
-          c.title.toLowerCase().includes(q) ||
-          c.subject.toLowerCase().includes(q) ||
-          c.subtitle.toLowerCase().includes(q)
+          (c.title || '').toLowerCase().includes(q) ||
+          (c.subject || '').toLowerCase().includes(q) ||
+          (c.subtitle || '').toLowerCase().includes(q)
       );
     }
 
@@ -3851,21 +3867,6 @@ export async function createApp(): Promise<express.Express> {
   });
 
   // --- SEO & Security Crawler Endpoints: robots.txt, sitemap.xml, security.txt ---
-  const resolvePublicBaseUrl = (req: Request): string => {
-    const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-    if (envUrl && envUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(envUrl)) {
-      return envUrl;
-    }
-    const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol || 'https';
-    const host =
-      (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
-      req.get('host') ||
-      process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
-      process.env.VERCEL_URL?.trim() ||
-      'localhost:3000';
-    return `${proto}://${host}`;
-  };
-
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolvePublicBaseUrl(req);
     res
@@ -3947,6 +3948,37 @@ export async function createApp(): Promise<express.Express> {
     res.status(404).type('text/plain').send('Not Found');
   });
 
+  // Return structured JSON 404 for unmatched /api/* endpoints
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Global error handler so unexpected route/middleware errors return clean JSON instead of crashing serverless functions
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    console.error(`[BHG-SERVER] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+    if (res.headersSent) {
+      return;
+    }
+    const statusCode =
+      err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message =
+      statusCode >= 400 && statusCode < 500 && err instanceof Error
+        ? err.message
+        : 'An unexpected server error occurred. Please try again.';
+    res.status(statusCode).json({ error: message });
+  });
+
+  return app;
+}
+
+export async function createApp(): Promise<express.Express> {
+  const app = createServerlessApp();
+
+  // Initial hydration on boot (non-destructive migration if remote KV is configured)
+  await hydrateDbFromRemote(true);
+
   // --- Vite Dev Middleware / Production Static Serving ---
   if (process.env.NODE_ENV !== 'production' && !isServerlessEnvironment) {
     const vitePkg = 'vite';
@@ -3984,22 +4016,29 @@ export async function createApp(): Promise<express.Express> {
   return app;
 }
 
-const currentFilePath = fileURLToPath(import.meta.url);
-const entryScriptPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-if (!isServerlessEnvironment && entryScriptPath === currentFilePath) {
-  const port = Number(process.env.PORT) || 3000;
-  createApp()
-    .then((app) => {
-      const httpServer = http.createServer(app);
-      attachClassroomSignaling(httpServer, {
-        canUserAccessClassroom: app.locals.canUserAccessClassroom,
+if (!isServerlessEnvironment) {
+  let currentFilePath = '';
+  try {
+    currentFilePath = fileURLToPath(import.meta.url);
+  } catch {
+    currentFilePath = '';
+  }
+  const entryScriptPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+  if (currentFilePath && entryScriptPath === currentFilePath) {
+    const port = Number(process.env.PORT) || 3000;
+    createApp()
+      .then((app) => {
+        const httpServer = http.createServer(app);
+        attachClassroomSignaling(httpServer, {
+          canUserAccessClassroom: app.locals.canUserAccessClassroom,
+        });
+        httpServer.listen(port, '0.0.0.0', () => {
+          console.log(`B.H.G Education Consult LMS server running on http://0.0.0.0:${port}`);
+        });
+      })
+      .catch((err) => {
+        console.error('Failed to start server:', err);
+        process.exit(1);
       });
-      httpServer.listen(port, '0.0.0.0', () => {
-        console.log(`B.H.G Education Consult LMS server running on http://0.0.0.0:${port}`);
-      });
-    })
-    .catch((err) => {
-      console.error('Failed to start server:', err);
-      process.exit(1);
-    });
+  }
 }

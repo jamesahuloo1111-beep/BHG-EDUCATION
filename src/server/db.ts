@@ -109,7 +109,7 @@ function isDirWritable(dirPath: string): boolean {
       fs.mkdirSync(dirPath, { recursive: true });
     }
     fs.accessSync(dirPath, fs.constants.W_OK);
-    const probe = path.join(dirPath, `.write-probe-${process.pid}`);
+    const probe = path.join(dirPath, `.write-probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
     fs.writeFileSync(probe, '1', 'utf-8');
     fs.unlinkSync(probe);
     return true;
@@ -628,7 +628,11 @@ export function getDb(): LmsDatabase {
     if (recovered) {
       console.warn(`[BHG-DB] Recovered database from verified backup: ${path.basename(backupPath)}`);
       cachedDb = recovered;
-      writeLocalDbWithIntegrity(recovered, true);
+      try {
+        writeLocalDbWithIntegrity(recovered, true);
+      } catch {
+        // non-fatal mirror error in read-only or contended serverless tmp
+      }
       return cachedDb;
     }
   }
@@ -639,13 +643,21 @@ export function getDb(): LmsDatabase {
     const fromBundle = readAndVerifyLocalDbFile(bundledFile);
     if (fromBundle) {
       cachedDb = fromBundle;
-      writeLocalDbWithIntegrity(fromBundle, true);
+      try {
+        writeLocalDbWithIntegrity(fromBundle, true);
+      } catch {
+        // non-fatal mirror error in read-only or contended serverless tmp
+      }
       return cachedDb;
     }
   }
 
   const initial = createInitialDb();
-  writeLocalDbWithIntegrity(initial, true);
+  try {
+    writeLocalDbWithIntegrity(initial, true);
+  } catch {
+    // non-fatal mirror error in read-only or contended serverless tmp
+  }
   cachedDb = initial;
   return cachedDb;
 }
@@ -655,77 +667,83 @@ export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
     return getDb();
   }
 
-  // Wait for any in-flight remote write from this process before reading
-  await pendingRemoteWrite;
+  try {
+    // Wait for any in-flight remote write from this process before reading
+    await pendingRemoteWrite;
 
-  const nowMs = Date.now();
-  // On serverless (VERCEL=1), always refresh if >1500ms stale so multi-instance reads stay fresh
-  const freshnessWindowMs = process.env.VERCEL === '1' ? 1500 : 10_000;
-  if (!force && cachedDb && nowMs - lastHydratedAtMs < freshnessWindowMs) {
-    return cachedDb;
-  }
-
-  const remote = await runRemoteKvCommand<string | null>(['GET', REMOTE_DB_KEY]);
-  if ('error' in remote) {
-    lastStorageError = remote.error;
-    return getDb();
-  }
-
-  if (typeof remote.result === 'string' && remote.result.length > 2) {
-    const unwrapped = unwrapIntegrityEnvelope(remote.result, isValidPartialDbObject);
-    if (!('reason' in unwrapped)) {
-      const normalized = normalizeParsedDb(unwrapped.data);
-      cachedDb = normalized;
-      lastHydratedAtIso = new Date().toISOString();
-      lastHydratedAtMs = Date.now();
-      lastStorageError = null;
-      integrityOkFlag = true;
-      // Keep local mirror synced without re-triggering remote write
-      try {
-        writeLocalDbWithIntegrity(normalized, true);
-      } catch {
-        // non-fatal mirror error
-      }
-      return normalized;
+    const nowMs = Date.now();
+    // On serverless (VERCEL=1), always refresh if >1500ms stale so multi-instance reads stay fresh
+    const freshnessWindowMs = process.env.VERCEL === '1' ? 1500 : 10_000;
+    if (!force && cachedDb && nowMs - lastHydratedAtMs < freshnessWindowMs) {
+      return cachedDb;
     }
 
-    // Primary remote key corrupted — attempt automatic restore from remote backup
-    console.error('[BHG-DB] Primary remote KV payload failed integrity check; attempting backup restore:', unwrapped.reason);
-    const backup = await runRemoteKvCommand<string | null>(['GET', REMOTE_BACKUP_LATEST_KEY]);
-    if (backup.ok && typeof backup.result === 'string') {
-      const recovered = unwrapIntegrityEnvelope(backup.result, isValidPartialDbObject);
-      if (!('reason' in recovered)) {
-        const normalized = normalizeParsedDb(recovered.data);
+    const remote = await runRemoteKvCommand<string | null>(['GET', REMOTE_DB_KEY]);
+    if ('error' in remote) {
+      lastStorageError = remote.error;
+      return getDb();
+    }
+
+    if (typeof remote.result === 'string' && remote.result.length > 2) {
+      const unwrapped = unwrapIntegrityEnvelope(remote.result, isValidPartialDbObject);
+      if (!('reason' in unwrapped)) {
+        const normalized = normalizeParsedDb(unwrapped.data);
         cachedDb = normalized;
         lastHydratedAtIso = new Date().toISOString();
         lastHydratedAtMs = Date.now();
-        lastStorageError = 'Recovered primary cloud DB from latest verified cloud backup.';
-        await runRemoteKvCommand(['SET', REMOTE_DB_KEY, backup.result]);
+        lastStorageError = null;
+        integrityOkFlag = true;
+        // Keep local mirror synced without re-triggering remote write
+        try {
+          writeLocalDbWithIntegrity(normalized, true);
+        } catch {
+          // non-fatal mirror error
+        }
         return normalized;
       }
+
+      // Primary remote key corrupted — attempt automatic restore from remote backup
+      console.error('[BHG-DB] Primary remote KV payload failed integrity check; attempting backup restore:', unwrapped.reason);
+      const backup = await runRemoteKvCommand<string | null>(['GET', REMOTE_BACKUP_LATEST_KEY]);
+      if (backup.ok && typeof backup.result === 'string') {
+        const recovered = unwrapIntegrityEnvelope(backup.result, isValidPartialDbObject);
+        if (!('reason' in recovered)) {
+          const normalized = normalizeParsedDb(recovered.data);
+          cachedDb = normalized;
+          lastHydratedAtIso = new Date().toISOString();
+          lastHydratedAtMs = Date.now();
+          lastStorageError = 'Recovered primary cloud DB from latest verified cloud backup.';
+          await runRemoteKvCommand(['SET', REMOTE_DB_KEY, backup.result]);
+          return normalized;
+        }
+      }
+      integrityOkFlag = false;
+      lastStorageError = unwrapped.reason;
+      return getDb();
     }
-    integrityOkFlag = false;
-    lastStorageError = unwrapped.reason;
+
+    // First-time non-destructive migration: remote store is empty; migrate existing local/bundled DB using SET NX
+    const localDb = getDb();
+    if (!remoteSeedChecked) {
+      remoteSeedChecked = true;
+      const { raw } = wrapIntegrityEnvelope(localDb);
+      const nxResult = await runRemoteKvCommand<string | null>(['SET', REMOTE_DB_KEY, raw, 'NX']);
+      if (nxResult.ok && nxResult.result === 'OK') {
+        await runRemoteKvCommand(['SET', REMOTE_BACKUP_INITIAL_KEY, raw, 'NX']);
+        lastHydratedAtIso = new Date().toISOString();
+        lastHydratedAtMs = Date.now();
+        lastStorageError = null;
+      } else if (nxResult.ok && nxResult.result === null) {
+        // Another instance seeded concurrently — hydrate its authoritative data cleanly
+        return hydrateDbFromRemote(true);
+      }
+    }
+    return localDb;
+  } catch (err) {
+    lastStorageError = err instanceof Error ? err.message : 'Remote hydration error.';
+    console.error('[BHG-DB] Unexpected hydration error; falling back to local DB:', lastStorageError);
     return getDb();
   }
-
-  // First-time non-destructive migration: remote store is empty; migrate existing local/bundled DB using SET NX
-  const localDb = getDb();
-  if (!remoteSeedChecked) {
-    remoteSeedChecked = true;
-    const { raw } = wrapIntegrityEnvelope(localDb);
-    const nxResult = await runRemoteKvCommand<string | null>(['SET', REMOTE_DB_KEY, raw, 'NX']);
-    if (nxResult.ok && nxResult.result === 'OK') {
-      await runRemoteKvCommand(['SET', REMOTE_BACKUP_INITIAL_KEY, raw, 'NX']);
-      lastHydratedAtIso = new Date().toISOString();
-      lastHydratedAtMs = Date.now();
-      lastStorageError = null;
-    } else if (nxResult.ok && nxResult.result === null) {
-      // Another instance seeded concurrently — hydrate its authoritative data cleanly
-      return hydrateDbFromRemote(true);
-    }
-  }
-  return localDb;
 }
 
 export async function flushPendingDbWrites(): Promise<void> {
