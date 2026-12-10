@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Link, Route, Routes } from 'react-router-dom';
 import { AppErrorBoundary } from './components/ErrorBoundary';
 import { IncomingCallBanner } from './components/IncomingCallBanner';
@@ -6,21 +6,42 @@ import { Footer, Navbar, ScrollToTop } from './components/Layout';
 import { SeoManager } from './components/SeoManager';
 import { AuthProvider } from './context/AuthContext';
 import { FirebaseProvider } from './context/FirebaseContext';
-import { AdminConsolePage } from './pages/AdminConsolePage';
-import { CourseDetailPage } from './pages/CourseDetailPage';
-import { CoursePlayerPage } from './pages/CoursePlayerPage';
-import { CoursesPage } from './pages/CoursesPage';
 import { HomePage } from './pages/HomePage';
-import { LeadershipPage } from './pages/LeadershipPage';
-import { LiveClassroomPage } from './pages/LiveClassroomPage';
-import { LoginPage } from './pages/LoginPage';
-import { MeetingsPage } from './pages/MeetingsPage';
-import { PackagesPage } from './pages/PackagesPage';
-import { BECERegistrationPage, HomeTuitionPage, OnlineTuitionPage } from './pages/ServiceForms';
-import { StudentPortalPage } from './pages/StudentPortalPage';
-import { TeacherApplicationPage } from './pages/TeacherApplicationPage';
-import { TeacherDashboardPage } from './pages/TeacherDashboardPage';
-import { TeacherSchedulePage } from './pages/TeacherSchedulePage';
+
+function lazyNamed<T extends Record<string, React.ComponentType<unknown>>, K extends keyof T>(
+  loader: () => Promise<T>,
+  exportName: K
+) {
+  return lazy(() => loader().then((mod) => ({ default: mod[exportName] })));
+}
+
+const AdminConsolePage = lazyNamed(() => import('./pages/AdminConsolePage'), 'AdminConsolePage');
+const CourseDetailPage = lazyNamed(() => import('./pages/CourseDetailPage'), 'CourseDetailPage');
+const CoursePlayerPage = lazyNamed(() => import('./pages/CoursePlayerPage'), 'CoursePlayerPage');
+const CoursesPage = lazyNamed(() => import('./pages/CoursesPage'), 'CoursesPage');
+const LeadershipPage = lazyNamed(() => import('./pages/LeadershipPage'), 'LeadershipPage');
+const LiveClassroomPage = lazyNamed(() => import('./pages/LiveClassroomPage'), 'LiveClassroomPage');
+const LoginPage = lazyNamed(() => import('./pages/LoginPage'), 'LoginPage');
+const MeetingsPage = lazyNamed(() => import('./pages/MeetingsPage'), 'MeetingsPage');
+const PackagesPage = lazyNamed(() => import('./pages/PackagesPage'), 'PackagesPage');
+const BECERegistrationPage = lazyNamed(() => import('./pages/ServiceForms'), 'BECERegistrationPage');
+const HomeTuitionPage = lazyNamed(() => import('./pages/ServiceForms'), 'HomeTuitionPage');
+const OnlineTuitionPage = lazyNamed(() => import('./pages/ServiceForms'), 'OnlineTuitionPage');
+const StudentPortalPage = lazyNamed(() => import('./pages/StudentPortalPage'), 'StudentPortalPage');
+const TeacherApplicationPage = lazyNamed(() => import('./pages/TeacherApplicationPage'), 'TeacherApplicationPage');
+const TeacherDashboardPage = lazyNamed(() => import('./pages/TeacherDashboardPage'), 'TeacherDashboardPage');
+const TeacherSchedulePage = lazyNamed(() => import('./pages/TeacherSchedulePage'), 'TeacherSchedulePage');
+
+const RouteLoadingFallback: React.FC = () => (
+  <div className="pt-36 pb-24 px-6 min-h-[70vh] bg-brand-offwhite flex items-center justify-center">
+    <div className="flex flex-col items-center gap-3 text-center">
+      <div className="w-8 h-8 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-navy/60">
+        Loading B.H.G Education Consult...
+      </p>
+    </div>
+  </div>
+);
 
 const NotFoundPage: React.FC = () => (
   <div className="pt-36 pb-24 px-6 min-h-[75vh] bg-brand-offwhite flex items-center justify-center">
@@ -63,27 +84,29 @@ export default function App() {
               <Navbar />
               <IncomingCallBanner />
               <main className="flex-grow">
-                <Routes>
-                  <Route path="/" element={<HomePage />} />
-                  <Route path="/leadership" element={<LeadershipPage />} />
-                  <Route path="/ceo/james-nii-trebi-ahuloo" element={<LeadershipPage />} />
-                  <Route path="/courses" element={<CoursesPage />} />
-                  <Route path="/packages" element={<PackagesPage />} />
-                  <Route path="/courses/:courseId" element={<CourseDetailPage />} />
-                  <Route path="/learn/:courseId" element={<CoursePlayerPage />} />
-                  <Route path="/classroom" element={<LiveClassroomPage />} />
-                  <Route path="/meetings" element={<MeetingsPage />} />
-                  <Route path="/portal" element={<StudentPortalPage />} />
-                  <Route path="/admin" element={<AdminConsolePage />} />
-                  <Route path="/teacher" element={<TeacherDashboardPage />} />
-                  <Route path="/teacher/schedule" element={<TeacherSchedulePage />} />
-                  <Route path="/become-a-teacher" element={<TeacherApplicationPage />} />
-                  <Route path="/login" element={<LoginPage />} />
-                  <Route path="/service/bece" element={<BECERegistrationPage />} />
-                  <Route path="/service/home-tuition" element={<HomeTuitionPage />} />
-                  <Route path="/service/online-tuition" element={<OnlineTuitionPage />} />
-                  <Route path="*" element={<NotFoundPage />} />
-                </Routes>
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <Routes>
+                    <Route path="/" element={<HomePage />} />
+                    <Route path="/leadership" element={<LeadershipPage />} />
+                    <Route path="/ceo/james-nii-trebi-ahuloo" element={<LeadershipPage />} />
+                    <Route path="/courses" element={<CoursesPage />} />
+                    <Route path="/packages" element={<PackagesPage />} />
+                    <Route path="/courses/:courseId" element={<CourseDetailPage />} />
+                    <Route path="/learn/:courseId" element={<CoursePlayerPage />} />
+                    <Route path="/classroom" element={<LiveClassroomPage />} />
+                    <Route path="/meetings" element={<MeetingsPage />} />
+                    <Route path="/portal" element={<StudentPortalPage />} />
+                    <Route path="/admin" element={<AdminConsolePage />} />
+                    <Route path="/teacher" element={<TeacherDashboardPage />} />
+                    <Route path="/teacher/schedule" element={<TeacherSchedulePage />} />
+                    <Route path="/become-a-teacher" element={<TeacherApplicationPage />} />
+                    <Route path="/login" element={<LoginPage />} />
+                    <Route path="/service/bece" element={<BECERegistrationPage />} />
+                    <Route path="/service/home-tuition" element={<HomeTuitionPage />} />
+                    <Route path="/service/online-tuition" element={<OnlineTuitionPage />} />
+                    <Route path="*" element={<NotFoundPage />} />
+                  </Routes>
+                </Suspense>
               </main>
               <Footer />
             </div>

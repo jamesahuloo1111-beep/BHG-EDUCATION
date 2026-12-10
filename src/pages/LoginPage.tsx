@@ -69,6 +69,8 @@ export const LoginPage: React.FC = () => {
 
   // Administration
   const [adminStatus, setAdminStatus] = useState<{ configuredViaEnv: boolean; claimed: boolean } | null>(null);
+  const [adminStatusError, setAdminStatusError] = useState('');
+  const [adminStatusRetryKey, setAdminStatusRetryKey] = useState(0);
   const [adminPasscode, setAdminPasscode] = useState('');
   const [claimName, setClaimName] = useState('B.H.G Administrator');
   const [claimEmail, setClaimEmail] = useState('bhgeduconsult7@gmail.com');
@@ -85,10 +87,24 @@ export const LoginPage: React.FC = () => {
   }, [tabParam, resetTokenParam, emailParam]);
 
   useEffect(() => {
+    let active = true;
+    setAdminStatusError('');
     api
       .getAdminStatus()
-      .then(setAdminStatus)
-      .catch(() => {});
+      .then((status) => {
+        if (active) setAdminStatus(status);
+      })
+      .catch((err) => {
+        if (active) {
+          setAdminStatusError(err instanceof Error ? err.message : 'Unable to check administrator setup status.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [adminStatusRetryKey]);
+
+  useEffect(() => {
     api
       .getCourses()
       .then((res) => setCourses(Array.isArray(res?.courses) ? res.courses : []))
@@ -840,6 +856,19 @@ export const LoginPage: React.FC = () => {
                   Manage student paid-subject access, admissions approvals, exam dates, and faculty oversight.
                 </p>
               </div>
+
+              {adminStatusError && (
+                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800">
+                  <span>{adminStatusError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAdminStatusRetryKey((k) => k + 1)}
+                    className="font-semibold underline hover:text-red-950 whitespace-nowrap shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
 
               <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-gold/30 flex gap-3 items-start text-xs text-brand-navy/80">
                 <ShieldCheck className="w-4 h-4 text-brand-gold shrink-0 mt-0.5" />

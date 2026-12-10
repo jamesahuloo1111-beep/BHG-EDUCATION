@@ -21,6 +21,8 @@ export const CoursesPage: React.FC = () => {
 
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [selectedLevel, setSelectedLevel] = useState<string>(lockedTrack || 'All');
   const [selectedCategory, setSelectedCategory] = useState<'All' | 'core' | 'elective'>('All');
   const [selectedProgramme, setSelectedProgramme] = useState<'All' | ShsProgramme>('All');
@@ -35,6 +37,7 @@ export const CoursesPage: React.FC = () => {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setLoadError('');
     const effectiveLevel = lockedTrack || selectedLevel;
     api
       .getCourses({
@@ -45,10 +48,13 @@ export const CoursesPage: React.FC = () => {
         q: searchQuery.trim(),
       })
       .then((res) => {
-        if (active) setCourses(res.courses);
+        if (active) setCourses(Array.isArray(res?.courses) ? res.courses : []);
       })
-      .catch(() => {
-        if (active) setCourses([]);
+      .catch((err) => {
+        if (active) {
+          setCourses([]);
+          setLoadError(err instanceof Error ? err.message : 'Unable to load courses right now.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -56,7 +62,7 @@ export const CoursesPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [lockedTrack, selectedLevel, selectedCategory, selectedProgramme, searchQuery, user?.id]);
+  }, [lockedTrack, selectedLevel, selectedCategory, selectedProgramme, searchQuery, user?.id, reloadKey]);
 
   const enrolledIds = new Set(enrollments.map((e) => e.courseId));
   const activeLevel = lockedTrack || selectedLevel;
@@ -199,6 +205,19 @@ export const CoursesPage: React.FC = () => {
                 </div>
               </div>
             ))}
+          </div>
+        ) : loadError ? (
+          <div className="bg-white rounded-2xl border border-red-200 p-12 text-center max-w-xl mx-auto mt-6">
+            <BookOpen className="w-8 h-8 text-red-500 mx-auto mb-3" />
+            <h3 className="font-serif text-2xl font-bold text-brand-navy mb-2">Unable to load courses</h3>
+            <p className="text-sm text-brand-navy/70 mb-6">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => setReloadKey((k) => k + 1)}
+              className="bg-brand-navy text-white px-5 py-2.5 rounded-lg text-sm font-semibold hover:bg-brand-gold transition-colors"
+            >
+              Try Again
+            </button>
           </div>
         ) : courses.length === 0 ? (
           <div className="bg-white rounded-2xl border border-brand-navy/10 p-12 text-center max-w-xl mx-auto mt-6">

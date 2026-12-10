@@ -1672,6 +1672,38 @@ async function runRemoteKvCommand(command, timeoutMs = 8e3) {
     clearTimeout(timer);
   }
 }
+async function savePersistedBlob(namespace, storageFileName, buffer) {
+  const cfg = getRemoteKvConfig();
+  if (!cfg.configured) return false;
+  const key = `bhg:blob:${namespace}:${storageFileName}`;
+  const res = await runRemoteKvCommand(["SET", key, buffer.toString("base64")], 1e4);
+  if ("error" in res) {
+    console.error(`[BHG-STORAGE] Failed persisting remote blob ${key}:`, res.error);
+    return false;
+  }
+  return true;
+}
+async function loadPersistedBlob(namespace, storageFileName) {
+  const cfg = getRemoteKvConfig();
+  if (!cfg.configured) return null;
+  const key = `bhg:blob:${namespace}:${storageFileName}`;
+  const res = await runRemoteKvCommand(["GET", key], 1e4);
+  if (!res.ok || typeof res.result !== "string" || !res.result) {
+    return null;
+  }
+  try {
+    return Buffer.from(res.result, "base64");
+  } catch {
+    return null;
+  }
+}
+async function deletePersistedBlob(namespace, storageFileName) {
+  const cfg = getRemoteKvConfig();
+  if (!cfg.configured) return;
+  const key = `bhg:blob:${namespace}:${storageFileName}`;
+  await runRemoteKvCommand(["DEL", key], 5e3).catch(() => {
+  });
+}
 function computeSha256(payload) {
   return crypto.createHash("sha256").update(payload, "utf-8").digest("hex");
 }
@@ -2297,12 +2329,19 @@ function hashPassword(password, existingSalt) {
   return { hash: derived, salt };
 }
 function verifyPassword(password, hash, salt) {
-  const derived = crypto2.scryptSync(password, salt, 64);
-  const expected = Buffer.from(hash, "hex");
-  if (derived.length !== expected.length) {
+  if (typeof password !== "string" || typeof hash !== "string" || typeof salt !== "string" || !hash || !salt) {
     return false;
   }
-  return crypto2.timingSafeEqual(derived, expected);
+  try {
+    const derived = crypto2.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hash, "hex");
+    if (derived.length !== expected.length) {
+      return false;
+    }
+    return crypto2.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 function safeCompareStrings(a, b) {
   const bufA = Buffer.from(a, "utf-8");
@@ -4562,12 +4601,13 @@ function registerVirtualClassroomRoutes(app2, deps) {
     }
   }
   if (!isServerlessEnvironment2) {
-    setInterval(() => {
+    const reminderTimer = setInterval(() => {
       try {
         processDueReminders();
       } catch {
       }
     }, 15e3);
+    reminderTimer.unref();
   }
   app2.get("/api/classrooms/config-status", (_req, res) => {
     res.json({
@@ -5417,7 +5457,7 @@ function registerVirtualClassroomRoutes(app2, deps) {
     const materials = db.classroomMaterials.filter((m) => m.classroomId === classroom.id);
     res.json({ materials });
   });
-  app2.post("/api/classrooms/:classroomId/materials", requireVerifiedStaff2, (req, res) => {
+  app2.post("/api/classrooms/:classroomId/materials", requireVerifiedStaff2, async (req, res) => {
     const db = getDb();
     const session = req.authUser;
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
@@ -5475,6 +5515,7 @@ function registerVirtualClassroomRoutes(app2, deps) {
         return;
       }
       fs3.writeFileSync(targetPath, buf);
+      await savePersistedBlob("classroom-materials", generatedName, buf);
       storageFileName = generatedName;
       sizeBytes = buf.length;
       safeOriginalName = fileName || `material${ext}`;
@@ -5501,7 +5542,7 @@ function registerVirtualClassroomRoutes(app2, deps) {
     saveDb(db);
     res.status(201).json({ material });
   });
-  app2.get("/api/classrooms/:classroomId/materials/:materialId/download", requireAuth2, (req, res) => {
+  app2.get("/api/classrooms/:classroomId/materials/:materialId/download", requireAuth2, async (req, res) => {
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
     if (!classroom) {
@@ -5522,18 +5563,26 @@ function registerVirtualClassroomRoutes(app2, deps) {
     }
     const materialsDir = resolveClassroomMaterialsDir();
     const targetPath = path3.resolve(materialsDir, material.storageFileName);
-    if (!targetPath.startsWith(materialsDir + path3.sep) || !fs3.existsSync(targetPath)) {
-      res.status(404).json({ error: "Stored file could not be located on server storage." });
+    if (!targetPath.startsWith(materialsDir + path3.sep)) {
+      res.status(400).json({ error: "Invalid material reference." });
       return;
     }
+    const safeFileName = (material.fileName || "material").replace(/["\\\r\n]/g, "_");
     res.setHeader("Content-Type", material.mimeType || "application/octet-stream");
-    res.setHeader(
-      "Content-Disposition",
-      `attachment; filename="${(material.fileName || "material").replace(/"/g, "")}"`
-    );
-    res.sendFile(targetPath);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+    if (fs3.existsSync(targetPath)) {
+      res.sendFile(targetPath);
+      return;
+    }
+    const remoteBuf = await loadPersistedBlob("classroom-materials", material.storageFileName);
+    if (remoteBuf) {
+      res.send(remoteBuf);
+      return;
+    }
+    res.status(404).json({ error: "Stored file could not be located on server storage." });
   });
-  app2.delete("/api/classrooms/:classroomId/materials/:materialId", requireVerifiedStaff2, (req, res) => {
+  app2.delete("/api/classrooms/:classroomId/materials/:materialId", requireVerifiedStaff2, async (req, res) => {
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
     if (!classroom) {
@@ -5561,6 +5610,7 @@ function registerVirtualClassroomRoutes(app2, deps) {
         } catch {
         }
       }
+      await deletePersistedBlob("classroom-materials", removed.storageFileName);
     }
     saveDb(db);
     res.json({ ok: true });
@@ -6213,7 +6263,17 @@ function getAllLessonIds(course) {
   return course.modules.flatMap((m) => m.lessons.map((l) => l.id));
 }
 var isServerlessEnvironment = process.env.VERCEL === "1" || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
-function createServerlessApp() {
+function resolvePublicBaseUrl(req) {
+  const envUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  if (envUrl && envUrl !== "MY_APP_URL" && /^https?:\/\//i.test(envUrl)) {
+    return envUrl;
+  }
+  const proto = req.headers["x-forwarded-proto"]?.split(",")[0]?.trim() || req.protocol || "https";
+  const host = req.headers["x-forwarded-host"]?.split(",")[0]?.trim() || req.get("host") || process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || process.env.VERCEL_URL?.trim() || "localhost:3000";
+  return `${proto}://${host}`;
+}
+function createServerlessApp(options) {
+  const effectiveServerless = options?.serverless ?? isServerlessEnvironment;
   const app2 = express();
   app2.set("trust proxy", 1);
   const authRateMap = /* @__PURE__ */ new Map();
@@ -6261,7 +6321,9 @@ function createServerlessApp() {
           res.json = ((body) => {
             flushPendingDbWrites().catch(() => {
             }).finally(() => {
-              origJson(body);
+              if (!res.headersSent) {
+                origJson(body);
+              }
             });
             return res;
           });
@@ -6291,7 +6353,7 @@ function createServerlessApp() {
     const envPasscode = process.env.ADMIN_PASSCODE?.trim() || "";
     res.json({
       configuredViaEnv: envPasscode.length > 0,
-      claimed: Boolean(db.adminConfig.claimedHash)
+      claimed: Boolean(db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt)
     });
   });
   function sanitizeAssignedSubjects(rawList, courses) {
@@ -8113,7 +8175,7 @@ function createServerlessApp() {
     parseGhanaDateTime,
     formatGhanaDateTimeLabel,
     findCoursesForRoutineSlot,
-    isServerlessEnvironment
+    isServerlessEnvironment: effectiveServerless
   });
   app2.locals.canUserAccessClassroom = canUserAccessClassroom;
   app2.get("/api/reminders", requireAuth, (req, res) => {
@@ -8221,7 +8283,7 @@ function createServerlessApp() {
     }
     return resolved;
   }
-  function validateAndSaveDocuments(rawDocs) {
+  async function validateAndSaveDocuments(rawDocs) {
     if (!Array.isArray(rawDocs) || rawDocs.length === 0) {
       return { docs: [] };
     }
@@ -8263,6 +8325,7 @@ function createServerlessApp() {
       const storageFileName = `${docId}.${ext}`;
       const targetPath = resolveSafeDocPath(storageFileName);
       fs4.writeFileSync(targetPath, buf);
+      await savePersistedBlob("teacher-docs", storageFileName, buf);
       saved.push({
         id: docId,
         originalName,
@@ -8281,7 +8344,7 @@ function createServerlessApp() {
       documents: app3.documents.map(({ storageFileName: _s, ...pubDoc }) => pubDoc)
     };
   }
-  app2.post("/api/teacher-applications", (req, res) => {
+  app2.post("/api/teacher-applications", async (req, res) => {
     const fullName = sanitizeText(req.body?.fullName, 100);
     const email = sanitizeText(req.body?.email, 120).toLowerCase();
     const password = typeof req.body?.password === "string" ? req.body.password : "";
@@ -8335,7 +8398,7 @@ function createServerlessApp() {
     const derivedLevels = Array.from(
       /* @__PURE__ */ new Set([...rawLevels, ...subjectsTaught.map((s) => s.level)])
     );
-    const docResult = validateAndSaveDocuments(req.body?.documents);
+    const docResult = await validateAndSaveDocuments(req.body?.documents);
     if (docResult.error) {
       res.status(400).json({ error: docResult.error });
       return;
@@ -8420,7 +8483,7 @@ function createServerlessApp() {
       application: appRecord ? toPublicTeacherApplication(appRecord) : null
     });
   });
-  app2.post("/api/teacher-applications/mine/respond", requireAuth, (req, res) => {
+  app2.post("/api/teacher-applications/mine/respond", requireAuth, async (req, res) => {
     const session = req.authUser;
     if (session.role !== "instructor") {
       res.status(403).json({ error: "Only teacher applicants can update their application response." });
@@ -8440,7 +8503,7 @@ function createServerlessApp() {
       return;
     }
     const applicantResponse = sanitizeText(req.body?.applicantResponse, 1500);
-    const docResult = validateAndSaveDocuments(req.body?.documents);
+    const docResult = await validateAndSaveDocuments(req.body?.documents);
     if (docResult.error) {
       res.status(400).json({ error: docResult.error });
       return;
@@ -8466,7 +8529,7 @@ function createServerlessApp() {
       user: enrichPublicUser(user, db.courses)
     });
   });
-  app2.get("/api/teacher-applications/:appId/documents/:docId", requireAuth, (req, res) => {
+  app2.get("/api/teacher-applications/:appId/documents/:docId", requireAuth, async (req, res) => {
     const db = getDb();
     const appRecord = db.teacherApplications.find((a) => a.id === req.params.appId);
     if (!appRecord) {
@@ -8485,17 +8548,20 @@ function createServerlessApp() {
     }
     try {
       const safePath = resolveSafeDocPath(doc.storageFileName);
-      if (!fs4.existsSync(safePath)) {
-        res.status(404).json({ error: "Document file no longer exists on server." });
-        return;
-      }
+      const safeFileName = doc.originalName.replace(/["\\\r\n]/g, "_");
       res.setHeader("Content-Type", doc.mimeType);
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${doc.originalName.replace(/["\\]/g, "_")}"`
-      );
-      res.sendFile(safePath);
+      res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+      if (fs4.existsSync(safePath)) {
+        res.sendFile(safePath);
+        return;
+      }
+      const remoteBuf = await loadPersistedBlob("teacher-docs", doc.storageFileName);
+      if (remoteBuf) {
+        res.send(remoteBuf);
+        return;
+      }
+      res.status(404).json({ error: "Document file no longer exists on server." });
     } catch {
       res.status(400).json({ error: "Invalid document reference." });
     }
@@ -9105,17 +9171,8 @@ ${notesText}` });
     const message = err instanceof Error ? err.message : "Unexpected server error.";
     res.status(status).json({ error: message });
   });
-  const resolvePublicBaseUrl2 = (req) => {
-    const envUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
-    if (envUrl && envUrl !== "MY_APP_URL" && /^https?:\/\//i.test(envUrl)) {
-      return envUrl;
-    }
-    const proto = req.headers["x-forwarded-proto"]?.split(",")[0]?.trim() || req.protocol || "https";
-    const host = req.headers["x-forwarded-host"]?.split(",")[0]?.trim() || req.get("host") || process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || process.env.VERCEL_URL?.trim() || "localhost:3000";
-    return `${proto}://${host}`;
-  };
   app2.get("/robots.txt", (req, res) => {
-    const baseUrl = resolvePublicBaseUrl2(req);
+    const baseUrl = resolvePublicBaseUrl(req);
     res.type("text/plain").setHeader("Cache-Control", "public, max-age=3600").send(
       [
         "User-agent: *",
@@ -9127,7 +9184,7 @@ ${notesText}` });
     );
   });
   app2.get("/sitemap.xml", (req, res) => {
-    const baseUrl = resolvePublicBaseUrl2(req);
+    const baseUrl = resolvePublicBaseUrl(req);
     const db = getDb();
     const escapeXml = (str) => str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
     const staticRoutes = [
@@ -9161,7 +9218,7 @@ ${urlsXml}
 </urlset>`);
   });
   app2.get("/.well-known/security.txt", (req, res) => {
-    const baseUrl = resolvePublicBaseUrl2(req);
+    const baseUrl = resolvePublicBaseUrl(req);
     res.type("text/plain; charset=utf-8").setHeader("Cache-Control", "public, max-age=3600").send(
       [
         "Contact: mailto:bhgeduconsult7@gmail.com",
@@ -9189,7 +9246,7 @@ ${urlsXml}
   return app2;
 }
 async function createApp() {
-  const app2 = createServerlessApp();
+  const app2 = createServerlessApp({ serverless: isServerlessEnvironment });
   await hydrateDbFromRemote(true);
   if (process.env.NODE_ENV !== "production" && !isServerlessEnvironment) {
     const vitePkg = "vite";
@@ -9253,7 +9310,7 @@ if (!isServerlessEnvironment) {
 }
 
 // src/server/vercelEntry.ts
-var app = createServerlessApp();
+var app = createServerlessApp({ serverless: true });
 var vercelEntry_default = app;
 export {
   vercelEntry_default as default

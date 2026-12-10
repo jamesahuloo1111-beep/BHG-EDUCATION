@@ -1,5 +1,5 @@
 import { createServerlessApp } from '../../server.ts';
 
-const app = createServerlessApp();
+const app = createServerlessApp({ serverless: true });
 
 export default app;

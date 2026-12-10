@@ -10,9 +10,13 @@ import { LogoIcon } from '../components/Layout';
 export const HomePage: React.FC = () => {
   const [featuredCourses, setFeaturedCourses] = useState<Course[]>([]);
   const [loadingCourses, setLoadingCourses] = useState(true);
+  const [coursesError, setCoursesError] = useState('');
+  const [coursesReloadKey, setCoursesReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setLoadingCourses(true);
+    setCoursesError('');
     api
       .getCourses()
       .then((res) => {
@@ -21,16 +25,19 @@ export const HomePage: React.FC = () => {
         const filtered = list.filter(
           (c) =>
             c.id !== 'bece-integrated-science' &&
-            !c.title.toLowerCase().includes('integrated science & lab foundations') &&
-            !c.title.toLowerCase().includes('integrated science and lab foundations')
+            !(c.title || '').toLowerCase().includes('integrated science & lab foundations') &&
+            !(c.title || '').toLowerCase().includes('integrated science and lab foundations')
         );
         const beceMath = filtered.find((c) => c.id === 'bece-core-math');
         const others = filtered.filter((c) => c.id !== 'bece-core-math');
         const ordered = beceMath ? [beceMath, ...others] : filtered;
         setFeaturedCourses(ordered.slice(0, 3));
       })
-      .catch(() => {
-        if (active) setFeaturedCourses([]);
+      .catch((err) => {
+        if (active) {
+          setFeaturedCourses([]);
+          setCoursesError(err instanceof Error ? err.message : 'Unable to load courses right now.');
+        }
       })
       .finally(() => {
         if (active) setLoadingCourses(false);
@@ -38,7 +45,7 @@ export const HomePage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [coursesReloadKey]);
 
   return (
     <div className="pt-18">
@@ -241,10 +248,27 @@ export const HomePage: React.FC = () => {
                 </div>
               ))}
             </div>
+          ) : coursesError ? (
+            <div className="rounded-xl border border-red-200 bg-white p-8 text-center space-y-3">
+              <p className="font-serif text-lg font-bold text-brand-navy">Could not load featured courses</p>
+              <p className="text-sm text-brand-navy/70">{coursesError}</p>
+              <button
+                type="button"
+                onClick={() => setCoursesReloadKey((k) => k + 1)}
+                className="inline-flex items-center gap-2 bg-brand-navy hover:bg-brand-gold text-white px-5 py-2.5 rounded-lg text-xs font-semibold transition-colors"
+              >
+                Retry Loading Courses
+              </button>
+            </div>
+          ) : featuredCourses.length === 0 ? (
+            <div className="rounded-xl border border-brand-navy/10 bg-white p-8 text-center space-y-2">
+              <p className="font-serif text-lg font-bold text-brand-navy">Curriculum courses will appear here</p>
+              <p className="text-sm text-brand-navy/65">Visit the Courses page to explore all available B.H.G tracks.</p>
+            </div>
           ) : (
             <div className="grid md:grid-cols-3 gap-8">
               {featuredCourses.map((course) => {
-                const lessonCount = course.modules.reduce((acc, m) => acc + m.lessons.length, 0);
+                const lessonCount = (course.modules || []).reduce((acc, m) => acc + (m.lessons || []).length, 0);
                 return (
                   <Link
                     key={course.id}

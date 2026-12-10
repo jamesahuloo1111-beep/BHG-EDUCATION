@@ -30,6 +30,7 @@ import { getGeminiClient } from './src/server/gemini.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './src/server/mailer.ts';
 import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
+import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
   getCourseCategory,
   getElectivesForTrack,
@@ -360,7 +361,8 @@ function resolvePublicBaseUrl(req: Request): string {
   return `${proto}://${host}`;
 }
 
-export function createServerlessApp(): express.Express {
+export function createServerlessApp(options?: { serverless?: boolean }): express.Express {
+  const effectiveServerless = options?.serverless ?? isServerlessEnvironment;
   const app = express();
   app.set('trust proxy', 1);
 
@@ -419,7 +421,9 @@ export function createServerlessApp(): express.Express {
             flushPendingDbWrites()
               .catch(() => {})
               .finally(() => {
-                origJson(body);
+                if (!res.headersSent) {
+                  origJson(body);
+                }
               });
             return res;
           }) as Response['json'];
@@ -453,7 +457,7 @@ export function createServerlessApp(): express.Express {
     const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
     res.json({
       configuredViaEnv: envPasscode.length > 0,
-      claimed: Boolean(db.adminConfig.claimedHash),
+      claimed: Boolean(db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt),
     });
   });
 
@@ -2637,7 +2641,7 @@ export function createServerlessApp(): express.Express {
     parseGhanaDateTime,
     formatGhanaDateTimeLabel,
     findCoursesForRoutineSlot,
-    isServerlessEnvironment,
+    isServerlessEnvironment: effectiveServerless,
   });
   app.locals.canUserAccessClassroom = canUserAccessClassroom;
 
@@ -2766,7 +2770,7 @@ export function createServerlessApp(): express.Express {
     return resolved;
   }
 
-  function validateAndSaveDocuments(rawDocs: unknown): { docs: StoredTeacherDocument[]; error?: string } {
+  async function validateAndSaveDocuments(rawDocs: unknown): Promise<{ docs: StoredTeacherDocument[]; error?: string }> {
     if (!Array.isArray(rawDocs) || rawDocs.length === 0) {
       return { docs: [] };
     }
@@ -2829,6 +2833,7 @@ export function createServerlessApp(): express.Express {
       const storageFileName = `${docId}.${ext}`;
       const targetPath = resolveSafeDocPath(storageFileName);
       fs.writeFileSync(targetPath, buf);
+      await savePersistedBlob('teacher-docs', storageFileName, buf);
 
       saved.push({
         id: docId,
@@ -2851,7 +2856,7 @@ export function createServerlessApp(): express.Express {
     };
   }
 
-  app.post('/api/teacher-applications', (req, res) => {
+  app.post('/api/teacher-applications', async (req, res) => {
     const fullName = sanitizeText(req.body?.fullName, 100);
     const email = sanitizeText(req.body?.email, 120).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -2912,7 +2917,7 @@ export function createServerlessApp(): express.Express {
       new Set<LevelTrack>([...rawLevels, ...subjectsTaught.map((s) => s.level)])
     );
 
-    const docResult = validateAndSaveDocuments(req.body?.documents);
+    const docResult = await validateAndSaveDocuments(req.body?.documents);
     if (docResult.error) {
       res.status(400).json({ error: docResult.error });
       return;
@@ -3006,7 +3011,7 @@ export function createServerlessApp(): express.Express {
     });
   });
 
-  app.post('/api/teacher-applications/mine/respond', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/teacher-applications/mine/respond', requireAuth, async (req: AuthenticatedRequest, res) => {
     const session = req.authUser!;
     if (session.role !== 'instructor') {
       res.status(403).json({ error: 'Only teacher applicants can update their application response.' });
@@ -3028,7 +3033,7 @@ export function createServerlessApp(): express.Express {
     }
 
     const applicantResponse = sanitizeText(req.body?.applicantResponse, 1500);
-    const docResult = validateAndSaveDocuments(req.body?.documents);
+    const docResult = await validateAndSaveDocuments(req.body?.documents);
     if (docResult.error) {
       res.status(400).json({ error: docResult.error });
       return;
@@ -3057,7 +3062,7 @@ export function createServerlessApp(): express.Express {
     });
   });
 
-  app.get('/api/teacher-applications/:appId/documents/:docId', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.get('/api/teacher-applications/:appId/documents/:docId', requireAuth, async (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const appRecord = db.teacherApplications.find((a) => a.id === req.params.appId);
     if (!appRecord) {
@@ -3079,17 +3084,23 @@ export function createServerlessApp(): express.Express {
 
     try {
       const safePath = resolveSafeDocPath(doc.storageFileName);
-      if (!fs.existsSync(safePath)) {
-        res.status(404).json({ error: 'Document file no longer exists on server.' });
-        return;
-      }
+      const safeFileName = doc.originalName.replace(/["\\\r\n]/g, '_');
       res.setHeader('Content-Type', doc.mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${doc.originalName.replace(/["\\]/g, '_')}"`
-      );
-      res.sendFile(safePath);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+
+      if (fs.existsSync(safePath)) {
+        res.sendFile(safePath);
+        return;
+      }
+
+      const remoteBuf = await loadPersistedBlob('teacher-docs', doc.storageFileName);
+      if (remoteBuf) {
+        res.send(remoteBuf);
+        return;
+      }
+
+      res.status(404).json({ error: 'Document file no longer exists on server.' });
     } catch {
       res.status(400).json({ error: 'Invalid document reference.' });
     }
@@ -3974,7 +3985,7 @@ export function createServerlessApp(): express.Express {
 }
 
 export async function createApp(): Promise<express.Express> {
-  const app = createServerlessApp();
+  const app = createServerlessApp({ serverless: isServerlessEnvironment });
 
   // Initial hydration on boot (non-destructive migration if remote KV is configured)
   await hydrateDbFromRemote(true);

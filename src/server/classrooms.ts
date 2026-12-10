@@ -40,6 +40,7 @@ import {
   removeHttpSignalPeer,
   sendHttpSignal,
 } from './signalingStore.ts';
+import { deletePersistedBlob, loadPersistedBlob, savePersistedBlob } from './storage.ts';
 import { isSubjectAssignedToTeacher } from '../lib/curriculumCatalog.ts';
 import { getCourseCategory } from '../lib/packages.ts';
 import type {
@@ -895,13 +896,14 @@ export function registerVirtualClassroomRoutes(
   }
 
   if (!isServerlessEnvironment) {
-    setInterval(() => {
+    const reminderTimer = setInterval(() => {
       try {
         processDueReminders();
       } catch {
         // keep background scheduler resilient
       }
     }, 15_000);
+    reminderTimer.unref();
   }
 
   // --- B.H.G Virtual Classroom Core CRUD, LiveKit Tokens, Moderation, Attendance, Materials & Chat ---
@@ -1846,7 +1848,7 @@ export function registerVirtualClassroomRoutes(
     res.json({ materials });
   });
 
-  app.post('/api/classrooms/:classroomId/materials', requireVerifiedStaff, (req: ClassroomAuthRequest, res) => {
+  app.post('/api/classrooms/:classroomId/materials', requireVerifiedStaff, async (req: ClassroomAuthRequest, res) => {
     const db = getDb();
     const session = req.authUser!;
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
@@ -1912,6 +1914,7 @@ export function registerVirtualClassroomRoutes(
       }
 
       fs.writeFileSync(targetPath, buf);
+      await savePersistedBlob('classroom-materials', generatedName, buf);
       storageFileName = generatedName;
       sizeBytes = buf.length;
       safeOriginalName = fileName || `material${ext}`;
@@ -1941,7 +1944,7 @@ export function registerVirtualClassroomRoutes(
     res.status(201).json({ material });
   });
 
-  app.get('/api/classrooms/:classroomId/materials/:materialId/download', requireAuth, (req: ClassroomAuthRequest, res) => {
+  app.get('/api/classrooms/:classroomId/materials/:materialId/download', requireAuth, async (req: ClassroomAuthRequest, res) => {
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
     if (!classroom) {
@@ -1964,20 +1967,31 @@ export function registerVirtualClassroomRoutes(
 
     const materialsDir = resolveClassroomMaterialsDir();
     const targetPath = path.resolve(materialsDir, material.storageFileName);
-    if (!targetPath.startsWith(materialsDir + path.sep) || !fs.existsSync(targetPath)) {
-      res.status(404).json({ error: 'Stored file could not be located on server storage.' });
+    if (!targetPath.startsWith(materialsDir + path.sep)) {
+      res.status(400).json({ error: 'Invalid material reference.' });
       return;
     }
 
+    const safeFileName = (material.fileName || 'material').replace(/["\\\r\n]/g, '_');
     res.setHeader('Content-Type', material.mimeType || 'application/octet-stream');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${(material.fileName || 'material').replace(/"/g, '')}"`
-    );
-    res.sendFile(targetPath);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+
+    if (fs.existsSync(targetPath)) {
+      res.sendFile(targetPath);
+      return;
+    }
+
+    const remoteBuf = await loadPersistedBlob('classroom-materials', material.storageFileName);
+    if (remoteBuf) {
+      res.send(remoteBuf);
+      return;
+    }
+
+    res.status(404).json({ error: 'Stored file could not be located on server storage.' });
   });
 
-  app.delete('/api/classrooms/:classroomId/materials/:materialId', requireVerifiedStaff, (req: ClassroomAuthRequest, res) => {
+  app.delete('/api/classrooms/:classroomId/materials/:materialId', requireVerifiedStaff, async (req: ClassroomAuthRequest, res) => {
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
     if (!classroom) {
@@ -2008,6 +2022,7 @@ export function registerVirtualClassroomRoutes(
           // ignore cleanup failure
         }
       }
+      await deletePersistedBlob('classroom-materials', removed.storageFileName);
     }
     saveDb(db);
     res.json({ ok: true });

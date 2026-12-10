@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Calendar,
@@ -21,7 +21,6 @@ import {
   Upload,
   Video,
 } from 'lucide-react';
-import { LiveKitStage } from '../components/LiveKitStage';
 import { NativeWebRtcStage } from '../components/NativeWebRtcStage';
 import { WeeklyRoutinePanel } from '../components/WeeklyRoutinePanel';
 import { useAuth } from '../context/AuthContext';
@@ -44,6 +43,10 @@ import type {
   LiveSession,
   VirtualClassroom,
 } from '../types/lms';
+
+const LiveKitStage = lazy(() =>
+  import('../components/LiveKitStage').then((m) => ({ default: m.LiveKitStage }))
+);
 
 type DrawTool = 'pen' | 'highlighter' | 'line' | 'rect' | 'circle' | 'eraser';
 type PaperStyle = 'grid' | 'ruled' | 'blank';
@@ -620,22 +623,30 @@ export const LiveClassroomPage: React.FC = () => {
             {/* Dual-Engine Real-Time Video/Audio Stage: LiveKit SFU when configured, Built-In Native WebRTC by default */}
             {activeClassroom &&
               (mediaStatus?.livekitConfigured ? (
-                <LiveKitStage
-                  key={activeClassroom.id}
-                  classroom={activeClassroom}
-                  user={user}
-                  initialJoinMode={requestedMode}
-                  mediaStatus={mediaStatus}
-                  onClassroomUpdate={handleClassroomUpdated}
-                  onRealtimeSignal={(sig) => {
-                    if (sig.type === 'chat' && activeClassroom) {
-                      api
-                        .getClassroomMessages(activeClassroom.id)
-                        .then((res) => setClassroomMessages(res.messages))
-                        .catch(() => {});
-                    }
-                  }}
-                />
+                <Suspense
+                  fallback={
+                    <div className="bg-brand-navy text-white p-10 text-center text-sm text-white/75 border border-brand-navy/10">
+                      Loading live video stage...
+                    </div>
+                  }
+                >
+                  <LiveKitStage
+                    key={activeClassroom.id}
+                    classroom={activeClassroom}
+                    user={user}
+                    initialJoinMode={requestedMode}
+                    mediaStatus={mediaStatus}
+                    onClassroomUpdate={handleClassroomUpdated}
+                    onRealtimeSignal={(sig) => {
+                      if (sig.type === 'chat' && activeClassroom) {
+                        api
+                          .getClassroomMessages(activeClassroom.id)
+                          .then((res) => setClassroomMessages(res.messages))
+                          .catch(() => {});
+                      }
+                    }}
+                  />
+                </Suspense>
               ) : (
                 <NativeWebRtcStage
                   key={activeClassroom.id}

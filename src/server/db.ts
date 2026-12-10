@@ -766,12 +766,25 @@ export function hashPassword(password: string, existingSalt?: string): { hash: s
 }
 
 export function verifyPassword(password: string, hash: string, salt: string): boolean {
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(hash, 'hex');
-  if (derived.length !== expected.length) {
+  if (
+    typeof password !== 'string' ||
+    typeof hash !== 'string' ||
+    typeof salt !== 'string' ||
+    !hash ||
+    !salt
+  ) {
     return false;
   }
-  return crypto.timingSafeEqual(derived, expected);
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hash, 'hex');
+    if (derived.length !== expected.length) {
+      return false;
+    }
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function safeCompareStrings(a: string, b: string): boolean {

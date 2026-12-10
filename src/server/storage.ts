@@ -97,6 +97,50 @@ export async function runRemoteKvCommand<T = unknown>(
   }
 }
 
+export async function savePersistedBlob(
+  namespace: 'teacher-docs' | 'classroom-materials',
+  storageFileName: string,
+  buffer: Buffer
+): Promise<boolean> {
+  const cfg = getRemoteKvConfig();
+  if (!cfg.configured) return false;
+  const key = `bhg:blob:${namespace}:${storageFileName}`;
+  const res = await runRemoteKvCommand(['SET', key, buffer.toString('base64')], 10_000);
+  if ('error' in res) {
+    console.error(`[BHG-STORAGE] Failed persisting remote blob ${key}:`, res.error);
+    return false;
+  }
+  return true;
+}
+
+export async function loadPersistedBlob(
+  namespace: 'teacher-docs' | 'classroom-materials',
+  storageFileName: string
+): Promise<Buffer | null> {
+  const cfg = getRemoteKvConfig();
+  if (!cfg.configured) return null;
+  const key = `bhg:blob:${namespace}:${storageFileName}`;
+  const res = await runRemoteKvCommand<string | null>(['GET', key], 10_000);
+  if (!res.ok || typeof res.result !== 'string' || !res.result) {
+    return null;
+  }
+  try {
+    return Buffer.from(res.result, 'base64');
+  } catch {
+    return null;
+  }
+}
+
+export async function deletePersistedBlob(
+  namespace: 'teacher-docs' | 'classroom-materials',
+  storageFileName: string
+): Promise<void> {
+  const cfg = getRemoteKvConfig();
+  if (!cfg.configured) return;
+  const key = `bhg:blob:${namespace}:${storageFileName}`;
+  await runRemoteKvCommand(['DEL', key], 5_000).catch(() => {});
+}
+
 export function computeSha256(payload: string): string {
   return crypto.createHash('sha256').update(payload, 'utf-8').digest('hex');
 }
