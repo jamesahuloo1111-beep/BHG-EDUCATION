@@ -7,14 +7,20 @@ import { Type } from '@google/genai';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  computeActiveAdminAuthTag,
   flushPendingDbWritesStrict,
+  getActiveAdminAuthMode,
+  getConfiguredEnvAdminPasscode,
   getDb,
   getStorageDiagnostics,
   hashPassword,
   hydrateDbFromRemote,
+  isAuthorizedAdminSession,
+  isRemoteHydrationHealthy,
   isRemoteStorageConfigured,
   isSessionSecretConfiguredViaEnv,
   isSessionSecretShared,
+  purgeLegacyClaimedHashIfEnvActive,
   pushAdminNotification,
   recordAdminAuditLog,
   resolveWritableDataDir,
@@ -23,6 +29,7 @@ import {
   saveDb,
   signSessionToken,
   toPublicUser,
+  verifyEnvAdminPasscode,
   verifyPassword,
   verifySessionToken,
   type SessionPayload,
@@ -176,7 +183,7 @@ function isCookieMutationCsrfSafe(req: Request): boolean {
   return false;
 }
 
-function extractBearer(req: Request): SessionPayload | null {
+function extractRawSession(req: Request): SessionPayload | null {
   const header = req.headers.authorization;
   if (header && header.startsWith('Bearer ')) {
     const token = header.slice('Bearer '.length).trim();
@@ -190,13 +197,31 @@ function extractBearer(req: Request): SessionPayload | null {
   return verifySessionToken(cookieToken);
 }
 
+function extractBearer(req: Request): SessionPayload | null {
+  const session = extractRawSession(req);
+  if (!session) return null;
+  if (session.role === 'admin' || session.userId === 'admin-root') {
+    if (!isAuthorizedAdminSession(getDb(), session)) {
+      return null;
+    }
+  }
+  return session;
+}
+
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const session = extractBearer(req);
-  if (!session) {
+  const raw = extractRawSession(req);
+  if (!raw) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
-  req.authUser = session;
+  if ((raw.role === 'admin' || raw.userId === 'admin-root') && !isAuthorizedAdminSession(getDb(), raw)) {
+    clearSessionCookie(req, res);
+    res.status(401).json({
+      error: 'Your administrator session is no longer valid because administrator credentials changed. Please sign in again.',
+    });
+    return;
+  }
+  req.authUser = raw;
   next();
 }
 
@@ -205,7 +230,9 @@ function getTeacherAccessRejectionReason(
   session: SessionPayload | null
 ): string | null {
   if (!session) return 'Authentication required.';
-  if (session.role === 'admin') return null;
+  if (session.role === 'admin') {
+    return isAuthorizedAdminSession(db, session) ? null : 'Administrator session is no longer valid.';
+  }
   if (session.role !== 'instructor') return 'Instructor or administrator access required.';
   const user = db.users.find((u) => u.id === session.userId);
   if (!user) return 'Teacher account not found.';
@@ -229,44 +256,61 @@ function isVerifiedStaffSession(
   session: SessionPayload | null
 ): boolean {
   if (!session) return false;
-  if (session.role === 'admin') return true;
+  if (session.role === 'admin') return isAuthorizedAdminSession(db, session);
   if (session.role !== 'instructor') return false;
   return getTeacherAccessRejectionReason(db, session) === null;
 }
 
 function requireVerifiedStaff(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const session = extractBearer(req);
-  if (!session) {
+  const raw = extractRawSession(req);
+  if (!raw) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  if (session.role !== 'admin' && session.role !== 'instructor') {
+  if (raw.role === 'admin' || raw.userId === 'admin-root') {
+    if (!isAuthorizedAdminSession(getDb(), raw)) {
+      clearSessionCookie(req, res);
+      res.status(401).json({
+        error: 'Your administrator session is no longer valid because administrator credentials changed. Please sign in again.',
+      });
+      return;
+    }
+    req.authUser = raw;
+    next();
+    return;
+  }
+  if (raw.role !== 'instructor') {
     res.status(403).json({ error: 'Instructor or administrator access required.' });
     return;
   }
-  if (session.role === 'instructor') {
-    const db = getDb();
-    const rejection = getTeacherAccessRejectionReason(db, session);
-    if (rejection) {
-      res.status(403).json({ error: rejection });
-      return;
-    }
+  const db = getDb();
+  const rejection = getTeacherAccessRejectionReason(db, raw);
+  if (rejection) {
+    res.status(403).json({ error: rejection });
+    return;
   }
-  req.authUser = session;
+  req.authUser = raw;
   next();
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const session = extractBearer(req);
-  if (!session) {
+  const raw = extractRawSession(req);
+  if (!raw) {
     res.status(401).json({ error: 'Administrator authentication required.' });
     return;
   }
-  if (session.role !== 'admin') {
+  if (raw.role !== 'admin') {
     res.status(403).json({ error: 'Administrator privileges required for this action.' });
     return;
   }
-  req.authUser = session;
+  if (!isAuthorizedAdminSession(getDb(), raw)) {
+    clearSessionCookie(req, res);
+    res.status(401).json({
+      error: 'Your administrator session is no longer valid because administrator credentials changed. Please sign in again.',
+    });
+    return;
+  }
+  req.authUser = raw;
   next();
 }
 
@@ -628,12 +672,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   app.get('/api/auth/admin-status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const db = getDb();
-    const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
+    const authMode = getActiveAdminAuthMode(db);
     const storage = getStorageDiagnostics();
     res.json({
-      configuredViaEnv: envPasscode.length > 0,
-      claimed: Boolean(db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt),
+      authMode,
+      configuredViaEnv: authMode === 'env',
+      claimed: authMode === 'claimed',
       claimedAt: db.adminConfig?.claimedAt || null,
+      passcodeUpdatedAt: db.adminConfig?.passcodeUpdatedAt || null,
       storageDurable: storage.durable,
     });
   });
@@ -703,13 +749,24 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
   app.get('/api/auth/me', (req: AuthenticatedRequest, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const session = extractBearer(req);
-    if (!session) {
+    const rawSession = extractRawSession(req);
+    if (!rawSession) {
       res.status(401).json({ error: 'Not authenticated' });
       return;
     }
     const db = getDb();
-    if (session.userId === 'admin-root') {
+    if (rawSession.role === 'admin' || rawSession.userId === 'admin-root') {
+      if (!isAuthorizedAdminSession(db, rawSession)) {
+        clearSessionCookie(req, res);
+        res.status(401).json({ error: 'Administrator session is no longer valid. Please sign in again.' });
+        return;
+      }
+      const adminAuthTag = computeActiveAdminAuthTag(db);
+      if (!adminAuthTag) {
+        clearSessionCookie(req, res);
+        res.status(401).json({ error: 'Administrator credentials are not configured.' });
+        return;
+      }
       const adminUser: PublicUser = {
         id: 'admin-root',
         name: db.adminConfig?.claimedName || 'B.H.G Administrator',
@@ -720,13 +777,13 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         subjectAccess: {},
         createdAt: db.adminConfig?.claimedAt || '2026-01-01T00:00:00.000Z',
       };
-      const refreshedToken = signSessionToken(adminUser);
+      const refreshedToken = signSessionToken(adminUser, { adminAuthTag });
       setSessionCookie(req, res, refreshedToken);
       res.json({ user: adminUser, token: refreshedToken });
       return;
     }
-    const user = db.users.find((u) => u.id === session.userId);
-    if (!user) {
+    const user = db.users.find((u) => u.id === rawSession.userId);
+    if (!user || user.role === 'admin') {
       clearSessionCookie(req, res);
       res.status(401).json({ error: 'Session user not found' });
       return;
@@ -899,6 +956,13 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const db = getDb();
     const user = db.users.find((u) => u.email.toLowerCase() === email);
+    // Explicitly prevent any legacy/duplicate role==='admin' entry in db.users from authenticating via /api/auth/login
+    if (user?.role === 'admin') {
+      res.status(403).json({
+        error: 'Administrator accounts must sign in through the Administration Console using the single authorized passcode.',
+      });
+      return;
+    }
     if (user?.requiresPasswordSetup) {
       res.status(403).json({
         error:
@@ -939,12 +1003,18 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       res.status(429).json({ error: 'Too many setup attempts. Please wait 15 minutes and try again.' });
       return;
     }
-    const db = getDb();
-    const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
+    const envPasscode = getConfiguredEnvAdminPasscode();
     if (envPasscode.length > 0) {
       res.status(403).json({ error: 'Administrator passcode is already configured via server environment.' });
       return;
     }
+    if (!isRemoteHydrationHealthy()) {
+      res.status(503).json({
+        error: 'Unable to verify administrator initialization state against the primary database right now. Please try again.',
+      });
+      return;
+    }
+    const db = getDb();
     if (db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt) {
       res.status(409).json({ error: 'Administrator account has already been claimed. Please sign in.' });
       return;
@@ -975,7 +1045,19 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       claimedEmail: email,
       claimedName: name,
       claimedAt: nowIso,
+      passcodeUpdatedAt: nowIso,
+      credentialVersion: 1,
+      authSource: 'claimed',
     };
+    recordAdminAuditLog(db, {
+      adminUserId: 'admin-root',
+      adminName: name,
+      action: 'admin_claimed',
+      targetType: 'system',
+      targetId: 'admin-root',
+      targetLabel: name,
+      details: `Primary administrator access claimed for ${email}.`,
+    });
     saveDb(db);
 
     const adminUser: PublicUser = {
@@ -988,7 +1070,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       subjectAccess: {},
       createdAt: nowIso,
     };
-    const token = signSessionToken(adminUser);
+    const adminAuthTag = computeActiveAdminAuthTag(db)!;
+    const token = signSessionToken(adminUser, { adminAuthTag });
     setSessionCookie(req, res, token);
     res.status(201).json({ token, user: adminUser });
   });
@@ -1006,24 +1089,39 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
 
     const db = getDb();
-    const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
+    const envPasscode = getConfiguredEnvAdminPasscode();
     let valid = false;
 
     if (envPasscode.length > 0) {
-      valid = safeCompareStrings(passcode, envPasscode);
-    } else if (db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt) {
-      valid = verifyPassword(passcode, db.adminConfig.claimedHash, db.adminConfig.claimedSalt);
+      // Single-source enforcement: when ADMIN_PASSCODE env var is set, ONLY it is accepted (salted scrypt + constant-time).
+      valid = verifyEnvAdminPasscode(passcode);
     } else {
-      res.status(400).json({
-        error: 'Administrator access has not been claimed yet. Complete initial administrator setup to continue.',
-        code: 'ADMIN_NOT_CLAIMED',
-      });
-      return;
+      // Never verify against a stale local fallback if Upstash Redis is configured and failed to hydrate.
+      if (!isRemoteHydrationHealthy()) {
+        res.status(503).json({
+          error: 'Unable to verify administrator credentials against the primary database right now. Please try again.',
+        });
+        return;
+      }
+      if (db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt) {
+        valid = verifyPassword(passcode, db.adminConfig.claimedHash, db.adminConfig.claimedSalt);
+      } else {
+        res.status(400).json({
+          error: 'Administrator access has not been claimed yet. Complete initial administrator setup to continue.',
+          code: 'ADMIN_NOT_CLAIMED',
+        });
+        return;
+      }
     }
 
     if (!valid) {
       res.status(401).json({ error: 'Incorrect administrator passcode.' });
       return;
+    }
+
+    // If env passcode mode is active and a dormant DB hash still exists from an earlier setup, purge it permanently.
+    if (envPasscode.length > 0 && purgeLegacyClaimedHashIfEnvActive(db)) {
+      saveDb(db);
     }
 
     const adminUser: PublicUser = {
@@ -1036,9 +1134,134 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       subjectAccess: {},
       createdAt: db.adminConfig?.claimedAt || '2026-01-01T00:00:00.000Z',
     };
-    const token = signSessionToken(adminUser);
+    const adminAuthTag = computeActiveAdminAuthTag(db)!;
+    const token = signSessionToken(adminUser, { adminAuthTag });
     setSessionCookie(req, res, token);
     res.json({ token, user: adminUser });
+  });
+
+  app.get('/api/admin/security-status', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const db = getDb();
+    const authMode = getActiveAdminAuthMode(db);
+    const duplicateAdminUsersCount = db.users.filter((u) => u.role === 'admin').length;
+    res.json({
+      authMode,
+      activeCredentialSource:
+        authMode === 'env'
+          ? 'Server Environment Variable (ADMIN_PASSCODE)'
+          : 'Primary Database Credential (Salted Scrypt Hash)',
+      claimedName: db.adminConfig?.claimedName || 'B.H.G Administrator',
+      claimedEmail: db.adminConfig?.claimedEmail || 'bhgeduconsult7@gmail.com',
+      claimedAt: db.adminConfig?.claimedAt || null,
+      passcodeUpdatedAt: db.adminConfig?.passcodeUpdatedAt || db.adminConfig?.claimedAt || null,
+      credentialVersion: Math.max(1, Number(db.adminConfig?.credentialVersion) || 1),
+      canChangePasscodeInConsole: authMode === 'claimed',
+      duplicateAdminUsersCount,
+      legacyHashPurgedAt: db.adminConfig?.legacyHashPurgedAt || null,
+      sessionSecretConfiguredViaEnv: isSessionSecretConfiguredViaEnv(),
+      sessionSecretSharedAcrossInstances: isSessionSecretShared(),
+    });
+  });
+
+  app.post('/api/admin/change-passcode', requireAdmin, (req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (!checkRateLimit(`admin-change-passcode:${getClientIp(req)}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many passcode change attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+
+    if (getConfiguredEnvAdminPasscode().length > 0) {
+      res.status(409).json({
+        error:
+          'Administrator authentication is managed exclusively by the ADMIN_PASSCODE server environment variable. Update ADMIN_PASSCODE in your hosting environment settings and redeploy to change the passcode.',
+      });
+      return;
+    }
+
+    if (!isRemoteHydrationHealthy()) {
+      res.status(503).json({
+        error: 'Unable to update administrator credentials in the primary database right now. Please try again.',
+      });
+      return;
+    }
+
+    const currentPasscode = typeof req.body?.currentPasscode === 'string' ? req.body.currentPasscode : '';
+    const newPasscode = typeof req.body?.newPasscode === 'string' ? req.body.newPasscode : '';
+
+    if (!currentPasscode) {
+      res.status(400).json({ error: 'Current administrator passcode is required.' });
+      return;
+    }
+    if (newPasscode.trim().length < 8 || newPasscode.length > 100) {
+      res.status(400).json({ error: 'New administrator passcode must be between 8 and 100 characters.' });
+      return;
+    }
+
+    const db = getDb();
+    if (!db.adminConfig?.claimedHash || !db.adminConfig?.claimedSalt) {
+      res.status(400).json({ error: 'Administrator credential has not been claimed yet.' });
+      return;
+    }
+
+    if (!verifyPassword(currentPasscode, db.adminConfig.claimedHash, db.adminConfig.claimedSalt)) {
+      res.status(400).json({
+        error: 'Current administrator passcode is incorrect.',
+        code: 'INVALID_CURRENT_PASSCODE',
+      });
+      return;
+    }
+
+    if (verifyPassword(newPasscode, db.adminConfig.claimedHash, db.adminConfig.claimedSalt)) {
+      res.status(400).json({ error: 'New administrator passcode must be different from your current passcode.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const { hash, salt } = hashPassword(newPasscode);
+    const nextVersion = Math.max(1, Number(db.adminConfig.credentialVersion) || 1) + 1;
+    db.adminConfig = {
+      ...db.adminConfig,
+      claimedHash: hash,
+      claimedSalt: salt,
+      passcodeUpdatedAt: nowIso,
+      credentialVersion: nextVersion,
+      authSource: 'claimed',
+    };
+
+    recordAdminAuditLog(db, {
+      adminUserId: 'admin-root',
+      adminName: db.adminConfig.claimedName || 'B.H.G Administrator',
+      action: 'admin_passcode_changed',
+      targetType: 'system',
+      targetId: 'admin-root',
+      targetLabel: 'Administrator Passcode',
+      details: `Administrator passcode rotated to credential version v${nextVersion}. Previous passcode and prior sessions were immediately invalidated.`,
+    });
+    saveDb(db);
+
+    const adminUser: PublicUser = {
+      id: 'admin-root',
+      name: db.adminConfig.claimedName || 'B.H.G Administrator',
+      email: db.adminConfig.claimedEmail || 'bhgeduconsult7@gmail.com',
+      role: 'admin',
+      gradeLevel: 'Administration',
+      grantedCourseIds: [],
+      subjectAccess: {},
+      createdAt: db.adminConfig.claimedAt || '2026-01-01T00:00:00.000Z',
+    };
+    const nextAuthTag = computeActiveAdminAuthTag(db)!;
+    const newToken = signSessionToken(adminUser, { adminAuthTag: nextAuthTag });
+    setSessionCookie(req, res, newToken);
+
+    res.json({
+      ok: true,
+      token: newToken,
+      user: adminUser,
+      passcodeUpdatedAt: nowIso,
+      credentialVersion: nextVersion,
+      message: 'Administrator passcode updated. Your previous passcode and all older administrator sessions have been invalidated.',
+    });
   });
 
   // --- Password Recovery (Students & Teachers) ---

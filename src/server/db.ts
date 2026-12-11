@@ -56,6 +56,10 @@ export interface AdminConfig {
   claimedEmail?: string;
   claimedName?: string;
   claimedAt?: string;
+  passcodeUpdatedAt?: string;
+  credentialVersion?: number;
+  authSource?: 'env' | 'claimed';
+  legacyHashPurgedAt?: string;
 }
 
 export interface StoredTeacherDocument extends TeacherDocumentRef {
@@ -294,9 +298,14 @@ let lastHydratedAtMs = 0;
 let lastStorageError: string | null = null;
 let lastRemoteWriteOk = true;
 let lastRemoteWriteError: string | null = null;
+let lastRemoteHydrationOk = true;
 let integrityOkFlag = true;
 let pendingRemoteWrite: Promise<void> = Promise.resolve();
 let remoteSeedChecked = false;
+
+export function isRemoteHydrationHealthy(): boolean {
+  return !isRemoteStorageConfigured() || lastRemoteHydrationOk;
+}
 
 const REMOTE_DB_KEY = 'bhg:lms:db:v1';
 const REMOTE_BACKUP_LATEST_KEY = 'bhg:lms:backup:latest';
@@ -778,6 +787,7 @@ export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
     const remote = await runRemoteKvCommand<string | null>(['GET', REMOTE_DB_KEY]);
     if ('error' in remote) {
       lastStorageError = remote.error;
+      lastRemoteHydrationOk = false;
       return getDb();
     }
 
@@ -789,6 +799,7 @@ export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
         lastHydratedAtIso = new Date().toISOString();
         lastHydratedAtMs = Date.now();
         lastStorageError = null;
+        lastRemoteHydrationOk = true;
         integrityOkFlag = true;
         // Keep local mirror synced without re-triggering remote write
         try {
@@ -810,12 +821,14 @@ export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
           lastHydratedAtIso = new Date().toISOString();
           lastHydratedAtMs = Date.now();
           lastStorageError = 'Recovered primary cloud DB from latest verified cloud backup.';
+          lastRemoteHydrationOk = true;
           await runRemoteKvCommand(['SET', REMOTE_DB_KEY, backup.result]);
           return normalized;
         }
       }
       integrityOkFlag = false;
       lastStorageError = unwrapped.reason;
+      lastRemoteHydrationOk = false;
       return getDb();
     }
 
@@ -830,14 +843,20 @@ export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
         lastHydratedAtIso = new Date().toISOString();
         lastHydratedAtMs = Date.now();
         lastStorageError = null;
+        lastRemoteHydrationOk = true;
       } else if (nxResult.ok && nxResult.result === null) {
         // Another instance seeded concurrently — hydrate its authoritative data cleanly
         return hydrateDbFromRemote(true);
+      } else {
+        lastRemoteHydrationOk = false;
       }
+    } else {
+      lastRemoteHydrationOk = true;
     }
     return localDb;
   } catch (err) {
     lastStorageError = err instanceof Error ? err.message : 'Remote hydration error.';
+    lastRemoteHydrationOk = false;
     console.error('[BHG-DB] Unexpected hydration error; falling back to local DB:', lastStorageError);
     return getDb();
   }
@@ -962,21 +981,135 @@ export function safeCompareStrings(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+// In-memory salted scrypt verifier cache for ADMIN_PASSCODE so env verification uses
+// salted scrypt + constant-time 64-byte comparison without length-timing leakage.
+// Always keyed strictly by the current env passcode digest; previous env values are never retained.
+let cachedEnvVerifier: { sha256: string; hash: string; salt: string } | null = null;
+
+export function getConfiguredEnvAdminPasscode(): string {
+  return process.env.ADMIN_PASSCODE?.trim() || '';
+}
+
+export function verifyEnvAdminPasscode(candidate: string): boolean {
+  const envPasscode = getConfiguredEnvAdminPasscode();
+  if (!envPasscode || typeof candidate !== 'string' || candidate.length === 0) {
+    return false;
+  }
+  const currentDigest = crypto.createHash('sha256').update(envPasscode, 'utf-8').digest('hex');
+  if (!cachedEnvVerifier || !safeCompareStrings(cachedEnvVerifier.sha256, currentDigest)) {
+    const { hash, salt } = hashPassword(envPasscode);
+    cachedEnvVerifier = { sha256: currentDigest, hash, salt };
+  }
+  return verifyPassword(candidate, cachedEnvVerifier.hash, cachedEnvVerifier.salt);
+}
+
+export type AdminAuthMode = 'env' | 'claimed' | 'unclaimed';
+
+export function getActiveAdminAuthMode(db: LmsDatabase): AdminAuthMode {
+  if (getConfiguredEnvAdminPasscode().length > 0) {
+    return 'env';
+  }
+  if (db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt) {
+    return 'claimed';
+  }
+  return 'unclaimed';
+}
+
+/**
+ * Computes a deterministic session-binding tag for the SINGLE active administrator credential.
+ * Any passcode rotation, env var update, or auth-source switch changes this tag and
+ * immediately invalidates all previously issued administrator sessions.
+ */
+export function computeActiveAdminAuthTag(db: LmsDatabase): string | null {
+  const mode = getActiveAdminAuthMode(db);
+  if (mode === 'env') {
+    const envDigest = crypto.createHash('sha256').update(getConfiguredEnvAdminPasscode(), 'utf-8').digest('hex');
+    return crypto
+      .createHmac('sha256', getSessionSecret())
+      .update(`bhg-admin-auth:v2:env:${envDigest}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
+  if (mode === 'claimed' && db.adminConfig?.claimedHash) {
+    const version = Math.max(1, Number(db.adminConfig.credentialVersion) || 1);
+    return crypto
+      .createHmac('sha256', getSessionSecret())
+      .update(`bhg-admin-auth:v2:claimed:${version}:${db.adminConfig.claimedHash}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
+  return null;
+}
+
+/**
+ * When ADMIN_PASSCODE is configured via server environment variables, purge any dormant
+ * database-stored claimedHash/claimedSalt (preserving administrator profile metadata) so
+ * two separate credentials can never coexist or resurface if the env var is later changed.
+ */
+export function purgeLegacyClaimedHashIfEnvActive(db: LmsDatabase): boolean {
+  if (getConfiguredEnvAdminPasscode().length === 0) {
+    return false;
+  }
+  if (!db.adminConfig) {
+    db.adminConfig = {};
+  }
+  const hadLegacyHash = Boolean(db.adminConfig.claimedHash || db.adminConfig.claimedSalt);
+  if (!hadLegacyHash) {
+    return false;
+  }
+  const nowIso = new Date().toISOString();
+  delete db.adminConfig.claimedHash;
+  delete db.adminConfig.claimedSalt;
+  db.adminConfig.authSource = 'env';
+  db.adminConfig.legacyHashPurgedAt = nowIso;
+  recordAdminAuditLog(db, {
+    adminUserId: 'admin-root',
+    adminName: db.adminConfig.claimedName || 'B.H.G Administrator',
+    action: 'admin_legacy_hash_purged',
+    targetType: 'system',
+    targetId: 'admin-root',
+    targetLabel: 'Administrator Credential Policy',
+    details:
+      'Removed dormant database-claimed passcode hash because ADMIN_PASSCODE server environment variable is active.',
+  });
+  return true;
+}
+
 export interface SessionPayload {
   userId: string;
   role: UserRole;
   name: string;
   email: string;
   exp: number;
+  adminAuthTag?: string;
 }
 
-export function signSessionToken(user: PublicUser): string {
+export function isAuthorizedAdminSession(db: LmsDatabase, session: SessionPayload | null): boolean {
+  if (!session || session.role !== 'admin') {
+    return false;
+  }
+  // Only the canonical primary administrator identity is authorized unless explicit multi-admin support is added
+  if (session.userId !== 'admin-root') {
+    return false;
+  }
+  if (typeof session.adminAuthTag !== 'string' || session.adminAuthTag.length === 0) {
+    return false;
+  }
+  const expectedTag = computeActiveAdminAuthTag(db);
+  if (!expectedTag) {
+    return false;
+  }
+  return safeCompareStrings(session.adminAuthTag, expectedTag);
+}
+
+export function signSessionToken(user: PublicUser, options?: { adminAuthTag?: string }): string {
   const payload: SessionPayload = {
     userId: user.id,
     role: user.role,
     name: user.name,
     email: user.email,
     exp: Date.now() + 24 * 60 * 60 * 1000,
+    ...(options?.adminAuthTag ? { adminAuthTag: options.adminAuthTag } : {}),
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(encoded).digest('base64url');

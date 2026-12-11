@@ -69,6 +69,7 @@ import {
   type RegistrationSubTab,
 } from '../components/admin/AdminSummaryAndNotifications';
 import { DirectStudentEnrollModal } from '../components/admin/DirectStudentEnrollModal';
+import { AdminSecurityModal } from '../components/admin/AdminSecurityModal';
 import { RegistrationCentrePanel } from '../components/admin/RegistrationCentrePanel';
 import { StudentProfileDrawer } from '../components/admin/StudentProfileDrawer';
 import type {
@@ -115,9 +116,10 @@ type ConsoleTab =
   | 'grading';
 
 export const AdminConsolePage: React.FC = () => {
-  const { user, authLoading, sessionExpiredNotice, logout } = useAuth();
+  const { user, authLoading, sessionExpiredNotice, logout, establishSession } = useAuth();
   const [searchParams] = useSearchParams();
   const isAdmin = user?.role === 'admin';
+  const [showSecurityModal, setShowSecurityModal] = useState(false);
   const [tab, setTab] = useState<ConsoleTab>(() => {
     const requestedTab = searchParams.get('tab') as ConsoleTab | null;
     const allowedTabs: ConsoleTab[] = isAdmin
@@ -1438,6 +1440,13 @@ export const AdminConsolePage: React.FC = () => {
                   className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
                 >
                   <UserPlus className="w-3.5 h-3.5" /> Add Student Manually
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSecurityModal(true)}
+                  className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-brand-navy bg-white px-3.5 py-2 rounded-lg text-xs font-semibold text-brand-navy"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-brand-gold" /> Admin Security
                 </button>
                 <button
                   type="button"
@@ -5189,6 +5198,19 @@ export const AdminConsolePage: React.FC = () => {
               setNotice(`Enrolled ${createdStudent.name} (${createdStudent.studentCode || createdStudent.email}).`);
             }}
             onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
+          />
+        )}
+
+        {/* Administrator Credential Security & Passcode Rotation Modal (Admin Only) */}
+        {isAdmin && (
+          <AdminSecurityModal
+            open={showSecurityModal}
+            onClose={() => setShowSecurityModal(false)}
+            onPasscodeRotated={async (token, nextUser, message) => {
+              await establishSession(token, nextUser);
+              setNotice(message);
+              await loadAll();
+            }}
           />
         )}
 

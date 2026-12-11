@@ -1,76 +1,49 @@
 # Security Summary
 
-**Reviewed Files**: 28
-**Issues Resolved**: 8
+**Reviewed Files**: 12
+**Issues Resolved**: 5 (Administrator Authentication Security Audit) + 8 (Prior Full-App Audit)
 
-### Issues Resolved
+### Issues Resolved (Administrator Authentication Security Audit)
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
-| Vulnerable Packages | `package.json` | 14 | `express@4.21.2` (`proxy-addr`, `body-parser`, `qs`), `react-router-dom@7.15.1`, and `vite@6.2.3` had known security advisories. | High | Fixed | Upgraded to `express@5.3.0`, `@types/express@5.0.6`, `react-router-dom@7.18.7`, and `vite@6.4.6`, and synced `package-lock.json`. |
-| Tuition Package Enforcement | `server.ts` | 2229 | `POST /api/payments/checkout` checked track membership on submitted `courseIds` but did not verify that elective `courseIds` matched the purchased package's elective limit. | High | Fixed | Added server-side validation enforcing that elective courses cannot exceed `pkg.electivesCount` and must match `selectedElectives` (unless `electivesCount >= 5`), plus aligned client default course selection in `src/components/TuitionPackagesPanel.tsx`. |
-| Unbounded Auth Requests | `server.ts` | 333 | Login, admin login, admin claim, registration, and password reset endpoints lacked per-IP/account sliding-window throttling against brute-force attempts. | High | Fixed | Added sliding-window rate limiting returning `429 Too Many Requests` on `/api/auth/login`, `/api/auth/admin-login`, `/api/auth/claim-admin`, `/api/auth/register`, and `/api/auth/reset-password` (using `trust proxy` for accurate client IP detection). |
-| Lesson & Live Track Isolation | `server.ts` | 1588 | `POST /api/courses/:courseId/lessons/:lessonId/discussions` and `POST /api/live-sessions/:sessionId/messages` did not verify target existence, student level track alignment, or unlocked lesson access. | Medium | Fixed | Added existence (`404`) checks and student track/access (`403`) checks before allowing discussion comments or live classroom chat submissions. |
-| Cross-Window OAuth Origin Check | `server.ts` | 3171 | Zoom OAuth callback sent `window.opener.postMessage(..., '*')`, and `AdminConsolePage.tsx` / `TeacherSchedulePage.tsx` used substring matching (`includes('localhost')`) when checking `event.origin`. | Medium | Fixed | Bound the signed OAuth state token to the initiating origin, replaced `'*'` with the exact expected origin in `server.ts`, and restricted frontend listeners to `event.origin === window.location.origin`. |
-| Serverless OAuth State & Session Warning | `src/server/db.ts` | 162 | Zoom OAuth state was kept in an unshared in-memory `Map`, and missing `SESSION_SECRET` in production silently used a random process secret without warning. | Medium | Fixed | Added HMAC-SHA256 signed stateless OAuth state tokens (`signOAuthStateToken` / `verifyOAuthStateToken`) and logged a clear production warning when `SESSION_SECRET` is unset (`Needs Follow-Up` for external env var configuration on Vercel). |
-| Well-Known Probe Masking | `server.ts` & `vercel.json` | 5172 | Catch-all SPA routing would disguise nonexistent `/.well-known/openid-configuration` or `/.well-known/apple-app-site-association` probes as `200 OK` HTML in production instead of `404`. | Low | Fixed | Added explicit `/.well-known/security.txt` (RFC 9116), returned honest `404` for unsupported `/.well-known/*` and missing static extensions in `server.ts`, and excluded them from SPA rewrites in `vercel.json`. |
-| External Production Persistence & Env Secrets | `src/server/db.ts` & `.env.example` | 113 | File-based JSON storage (`data/bhg-lms.json`) writes to ephemeral `/tmp` in Vercel serverless instances unless migrated to durable external storage, and `SESSION_SECRET` / `ADMIN_PASSCODE` must be set in Vercel secrets. | Medium | Needs Follow-Up | Added read-only bundle fallback to writable `/tmp/bhg-data` on Vercel and documented `SESSION_SECRET`, `ADMIN_PASSCODE`, `APP_URL`, and storage requirements in `.env.example`. |
+| Dual Administrator Credential Coexistence | `server.ts` & `src/server/db.ts` | 996, 956 | When `ADMIN_PASSCODE` was configured in server environment variables after an earlier UI claim, the database's `adminConfig.claimedHash` and `claimedSalt` remained stored in Upstash Redis. Across environments (e.g., Production vs Preview) or if `ADMIN_PASSCODE` was unset, two different passcodes could unlock the same `admin-root` account. | Critical | Fixed | Enforced exclusive single-source precedence (`ADMIN_PASSCODE` overrides DB claims), automatically purged dormant `claimedHash`/`claimedSalt` from `adminConfig` on authorized env login (preserving admin profile metadata), and blocked console passcode creation while `ADMIN_PASSCODE` is set (`409`). |
+| Duplicate Admin Login via User Directory | `server.ts` | 900 | `POST /api/auth/login` authenticated any record in `db.users` without blocking `role === 'admin'`, allowing a legacy duplicate admin user record with its own password to receive a valid admin token outside the Administration Console flow. | High | Fixed | Explicitly blocked `role === 'admin'` in `POST /api/auth/login` (`403`) and `GET /api/auth/me` (`401`), and restricted `isAuthorizedAdminSession` to the canonical `admin-root` identity without deleting any existing records. |
+| Unbound Admin Sessions & Missing Rotation | `server.ts` & `src/server/db.ts` | 186, 995 | Administrator session tokens were not tied to the active credential or version, so changing passcodes or switching auth sources did not invalidate prior administrator sessions, and there was no authenticated passcode change workflow. | High | Fixed | Bound every administrator session token to a deterministic HMAC `adminAuthTag` derived from the active credential and version; added `GET /api/admin/security-status`, `POST /api/admin/change-passcode`, and the Admin Security modal in `AdminConsolePage.tsx` so rotating credentials immediately revokes old passcodes and prior sessions. |
+| Stale Local Fallback on Remote Auth Reads | `src/server/db.ts` & `server.ts` | 775, 1000 | If Upstash Redis experienced a transient read error during administrator login, `hydrateDbFromRemote` silently fell back to a potentially stale local `/tmp` file that could still hold a previous passcode hash. | High | Fixed | Added `isRemoteHydrationHealthy()` tracking and refused database-backed administrator login, claim, or passcode rotation (`503`) whenever configured remote storage fails to hydrate cleanly. |
+| Plaintext Env Passcode Comparison | `src/server/db.ts` | 965 | `ADMIN_PASSCODE` was checked using UTF-8 length-checked string comparison rather than salted memory-hard hashing, leaking passcode length timing differences. | Medium | Fixed | Added `verifyEnvAdminPasscode`, which derives an in-memory per-process salted `scrypt` verifier keyed strictly to the current `ADMIN_PASSCODE` digest and verifies submissions via 64-byte `crypto.timingSafeEqual`. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| Passwords & Recovery | `src/server/db.ts` | Uses per-user random 16-byte salts with `crypto.scryptSync` and timing-safe comparisons (`crypto.timingSafeEqual`). |
-| Path Traversal Prevention | `server.ts` | Supporting teacher document downloads enforce `path.basename` + canonical prefix containment inside `DOCS_DIR`. |
-| Quiz Answer Key Stripping | `server.ts` | Strips `correctIndex` and `explanation` from public/locked course payloads and grades answers server-side. |
-| Role-Based Access Control | `server.ts` | Middleware (`requireAuth`, `requireVerifiedStaff`, `requireAdmin`) separates students, verified teachers, pending/suspended teachers, and administrators across all protected endpoints. |
+| Passwords & Passcode Hashing | `src/server/db.ts` | Uses per-credential random 16-byte salts with `crypto.scryptSync` (64-byte output) and constant-time `crypto.timingSafeEqual` for students, teachers, database-claimed admin credentials, and `ADMIN_PASSCODE`. |
+| Session Cookies & CSRF | `server.ts` | Issues HMAC-SHA256 signed session tokens in `HttpOnly; Secure; SameSite=None; Partitioned` cookies (on HTTPS) using `SESSION_SECRET` / shared Upstash secret, with origin/custom-header checks on cookie mutations. |
+| Role-Based Access Control | `server.ts` | `requireAdmin`, `requireVerifiedStaff`, and `extractBearer` enforce `isAuthorizedAdminSession` across all admin and staff endpoints while keeping student and teacher authentication isolated. |
+| Production Dependency Check | `package-lock.json` | Ran `npm audit --omit=dev` (4 transitive dev/build-tooling advisories in `esbuild`/`nanoid`/`postcss`/`source-map-js`; no runtime auth vulnerabilities). |
 
 ---
 
 ## PoC Verification
 
-### Unchecked Elective Courses in Package Checkout
+### Dual Administrator Passcode & Session Revocation Verification
 
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Insufficient Server-Side Business Rule Validation |
-| Impact | High |
-| Affected File | `server.ts:2229-2244` |
-| Test Scenario | Authenticated Upper Primary student submits `POST /api/payments/checkout` with `packageId: "core-only"` (0 electives allowed) while injecting an elective `courseIds: ["computing-digital-literacy"]`. |
+| Issue Type | Conflicting Administrator Credential Sources & Stale Session Persistence |
+| Impact | Critical |
+| Affected Files | `server.ts:186-278`, `server.ts:900-1150`, `src/server/db.ts:953-1065` |
+| Test Scenario | Full 21-case isolated test suite against the compiled production server (`api/_server.mjs`) testing DB-claimed login, passcode rotation, `ADMIN_PASSCODE` override + dormant hash purge, env rotation, legacy duplicate `db.users` admin blocking, and student/teacher role isolation. |
 
 #### How It Was Fixed
-Added strict validation comparing requested elective courses against `pkg.electivesCount` and `selectedElectives` for packages with fewer than 5 electives.
+Enforced a single authoritative administrator credential per deployment (`ADMIN_PASSCODE` exclusively when set, automatically purging dormant database hashes; otherwise `db.adminConfig.claimedHash` with atomic rotation), bound admin tokens to `adminAuthTag`, and blocked `role === 'admin'` records from `/api/auth/login`.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | `POST /api/payments/checkout` verifies bearer session and resolves `core-only` (`electivesCount = 0`). | Student track confirmed as `Upper Primary` |
-| 2 | Resolves `requestedTargets` for `["computing-digital-literacy"]` and detects `getCourseCategory(c) === 'elective'` exceeding `pkg.electivesCount` (`1 > 0`). | Rejected at `server.ts:2236` with HTTP `400` |
-| 3 | Final response returned | **Handled Safely (`400` error, no payment or pending access created)** |
+| 1 | Admin claims console with Passcode A, then rotates to Passcode B via `POST /api/admin/change-passcode`. | Passcode A login returns `401`; old session `tokenA` returns `401` on `/api/admin/overview` and `/api/auth/me`; Passcode B & `tokenB` return `200`. |
+| 2 | `ADMIN_PASSCODE` is set to Passcode C while Passcode B hash still sits in DB. | Passcode B login returns `401`; `tokenB` returns `401`; Passcode C returns `200` and permanently removes `claimedHash`/`claimedSalt` from DB while keeping admin name/email. |
+| 3 | `ADMIN_PASSCODE` is rotated to Passcode D, then later unset. | Passcode C & `tokenC` immediately fail (`401`); Passcode D succeeds (`200`); unsetting `ADMIN_PASSCODE` returns `400 ADMIN_NOT_CLAIMED` instead of resurrecting Passcode B. |
+| 4 | Legacy `role: 'admin'` user in `db.users` attempts `POST /api/auth/login` and forged token; students & teachers attempt `/api/admin/*`. | Legacy admin login blocked (`403`), forged non-root admin token blocked (`401`), student/teacher admin requests blocked (`403`), while student/teacher logins continue succeeding (`200`) and real `data/bhg-lms.json` remains unchanged. |
 
 #### Conclusion
-**Fix Verified** - Students cannot attach elective courses beyond their selected tuition package tier.
-
----
-
-### Brute-Force Login Throttling & Cross-Track Isolation
-
-#### Summary
-| Field | Value |
-|---|---|
-| Issue Type | Missing Authentication Rate Limiting & Track Authorization |
-| Impact | High |
-| Affected File | `server.ts:333-360`, `server.ts:612-616`, `server.ts:1596-1619`, `server.ts:1753-1767` |
-| Test Scenario | Repeated `POST /api/auth/admin-login` requests from an external IP (`14` consecutive attempts) and cross-track `POST` requests from an Upper Primary student targeting a `JHS / BECE` course discussion and live chat session. |
-
-#### How It Was Fixed
-Added sliding-window `checkRateLimit` guards on auth/reset routes and course/session track checks on discussion and live chat creation routes.
-
-#### Step-by-Step Trace
-| Step | What Happens in the Code | Outcome |
-|---|---|---|
-| 1 | 13th/14th `POST /api/auth/admin-login` attempt hits `checkRateLimit` (`12` max per 15 min window). | Rejected with HTTP `429 Too Many Requests` |
-| 2 | Upper Primary student posts to JHS discussion and live session chat endpoints. | Rejected with HTTP `403` track restriction before modifying DB |
-| 3 | Final result | **Handled Safely** |
-
-#### Conclusion
-**Fix Verified** - Brute-force auth attempts are throttled and students cannot post into courses or live classrooms outside their assigned level track.
+**Fix Verified** — Only the single authorized administrator credential unlocks the B.H.G Administration Console, prior passcodes and older sessions fail immediately after any credential change, and all student/teacher accounts and existing records remain intact.

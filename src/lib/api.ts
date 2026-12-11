@@ -123,16 +123,49 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
 }
 
 export interface AdminStatusResponse {
+  authMode?: 'env' | 'claimed' | 'unclaimed';
   configuredViaEnv: boolean;
   claimed: boolean;
   claimedAt?: string | null;
+  passcodeUpdatedAt?: string | null;
   storageDurable?: boolean;
+}
+
+export interface AdminSecurityStatusResponse {
+  authMode: 'env' | 'claimed' | 'unclaimed';
+  activeCredentialSource: string;
+  claimedName: string;
+  claimedEmail: string;
+  claimedAt: string | null;
+  passcodeUpdatedAt: string | null;
+  credentialVersion: number;
+  canChangePasscodeInConsole: boolean;
+  duplicateAdminUsersCount: number;
+  legacyHashPurgedAt: string | null;
+  sessionSecretConfiguredViaEnv: boolean;
+  sessionSecretSharedAcrossInstances: boolean;
 }
 
 export const api = {
   getAdminStatus: () =>
     apiFetch<AdminStatusResponse>('/api/auth/admin-status', {
       cache: 'no-store',
+    }),
+  getAdminSecurityStatus: () =>
+    apiFetch<AdminSecurityStatusResponse>('/api/admin/security-status', {
+      cache: 'no-store',
+    }),
+  changeAdminPasscode: (body: { currentPasscode: string; newPasscode: string }) =>
+    apiFetch<{
+      ok: boolean;
+      token: string;
+      user: PublicUser;
+      passcodeUpdatedAt: string;
+      credentialVersion: number;
+      message: string;
+    }>('/api/admin/change-passcode', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   getMe: () =>
     apiFetch<{ user: PublicUser; token?: string }>('/api/auth/me', {
