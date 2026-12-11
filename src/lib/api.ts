@@ -1032,7 +1032,7 @@ export const api = {
     classesTaught?: string[];
     subjectsTaught: TeacherAssignedSubject[];
     yearsExperience: number;
-    experienceSummary: string;
+    experienceSummary?: string;
     qualifications?: string;
     uploadToken?: string;
     photoReceipt?: string;

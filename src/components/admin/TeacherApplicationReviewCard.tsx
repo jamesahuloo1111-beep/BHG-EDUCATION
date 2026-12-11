@@ -457,12 +457,14 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
                 )}
               </div>
 
-              <div className="bg-brand-offwhite p-4 rounded-xl border border-brand-navy/10 space-y-1">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/60">
-                  Teaching Experience Summary
-                </p>
-                <p className="text-brand-navy/85 leading-relaxed whitespace-pre-line">{app.experienceSummary}</p>
-              </div>
+              {app.experienceSummary && (
+                <div className="bg-brand-offwhite p-4 rounded-xl border border-brand-navy/10 space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/60">
+                    Teaching Experience Summary
+                  </p>
+                  <p className="text-brand-navy/85 leading-relaxed whitespace-pre-line">{app.experienceSummary}</p>
+                </div>
+              )}
 
               {/* Subjects Requested / Assigned + Inline Editor */}
               <div className="space-y-2">

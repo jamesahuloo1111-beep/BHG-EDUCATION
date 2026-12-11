@@ -3516,10 +3516,6 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       res.status(400).json({ error: 'Please enter your course of study.' });
       return;
     }
-    if (experienceSummary.length < 10) {
-      res.status(400).json({ error: 'Please describe your teaching experience (at least 10 characters).' });
-      return;
-    }
 
     const db = getDb();
     if (
