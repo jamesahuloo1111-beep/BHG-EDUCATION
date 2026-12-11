@@ -19,7 +19,7 @@ const ADMISSION_STATUS_LABELS: Record<AdmissionRequest['status'], string> = {
 };
 
 export const StudentPortalPage: React.FC = () => {
-  const { user, enrollments, logout, refreshMe } = useAuth();
+  const { user, authLoading, sessionExpiredNotice, enrollments, logout, refreshMe } = useAuth();
   const [courses, setCourses] = useState<Course[]>([]);
   const [assignments, setAssignments] = useState<AssignmentSubmission[]>([]);
   const [admissions, setAdmissions] = useState<AdmissionRequest[]>([]);
@@ -87,10 +87,28 @@ export const StudentPortalPage: React.FC = () => {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div className="pt-36 pb-24 px-6 min-h-[70vh] bg-brand-offwhite flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-8 h-8 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-navy/60">
+            Restoring Student Portal Session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <div className="pt-32 pb-20 px-6 max-w-xl mx-auto text-center space-y-5">
         <h1 className="font-serif text-4xl font-bold text-brand-navy">Student Learning Portal</h1>
+        {sessionExpiredNotice && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            {sessionExpiredNotice}
+          </div>
+        )}
         <p className="text-brand-navy/70 text-sm leading-relaxed">
           Sign in to view your unlocked subjects, enrolled courses, quiz scores, tutor assignment feedback, certificates,
           and BECE or tuition application status.

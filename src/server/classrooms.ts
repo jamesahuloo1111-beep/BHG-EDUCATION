@@ -5,6 +5,7 @@ import { Type } from '@google/genai';
 import type { Express, NextFunction, Request, Response } from 'express';
 import {
   getDb,
+  getStorageDiagnostics,
   resolveWritableDataDir,
   sanitizeText,
   saveDb,
@@ -908,6 +909,7 @@ export function registerVirtualClassroomRoutes(
 
   // --- B.H.G Virtual Classroom Core CRUD, LiveKit Tokens, Moderation, Attendance, Materials & Chat ---
   app.get('/api/classrooms/config-status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       status: {
         ...getLiveKitPublicStatus(),
@@ -917,6 +919,7 @@ export function registerVirtualClassroomRoutes(
   });
 
   app.get('/api/classrooms', requireAuth, (req: ClassroomAuthRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     processDueReminders();
     const db = getDb();
     const session = req.authUser!;
@@ -936,6 +939,7 @@ export function registerVirtualClassroomRoutes(
   });
 
   app.get('/api/classrooms/:classroomId', requireAuth, (req: ClassroomAuthRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     processDueReminders();
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
@@ -1029,7 +1033,8 @@ export function registerVirtualClassroomRoutes(
 
     await ensureLiveKitRoom(classroom.roomName, classroom.maxParticipants);
     saveDb(db);
-    res.status(201).json({ classroom, reminder });
+    const storage = getStorageDiagnostics();
+    res.status(201).json({ classroom, reminder, storageDurable: storage.durable });
   });
 
   app.patch('/api/classrooms/:classroomId', requireVerifiedStaff, (req: ClassroomAuthRequest, res) => {
@@ -1833,6 +1838,7 @@ export function registerVirtualClassroomRoutes(
   });
 
   app.get('/api/classrooms/:classroomId/materials', requireAuth, (req: ClassroomAuthRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
     if (!classroom) {
@@ -2029,6 +2035,7 @@ export function registerVirtualClassroomRoutes(
   });
 
   app.get('/api/classrooms/:classroomId/messages', requireAuth, (req: ClassroomAuthRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const db = getDb();
     const classroom = db.virtualClassrooms.find((c) => c.id === req.params.classroomId);
     if (!classroom) {
@@ -2100,6 +2107,7 @@ export function registerVirtualClassroomRoutes(
   });
 
   app.get('/api/admin/classrooms/monitor', requireAdmin, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     processDueReminders();
     const db = getDb();
     const liveKitStatus = {

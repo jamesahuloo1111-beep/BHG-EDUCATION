@@ -1,9 +1,12 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
-import { api, setAuthToken } from '../lib/api';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { api, registerUnauthorizedHandler, setAuthToken } from '../lib/api';
 import type { Enrollment, PublicUser, ShsProgramme, TeacherAssignedSubject } from '../types/lms';
 
 interface AuthContextValue {
   user: PublicUser | null;
+  authLoading: boolean;
+  sessionExpiredNotice: string;
+  clearSessionExpiredNotice: () => void;
   enrollments: Enrollment[];
   login: (email: string, password: string, expectedRole?: 'student' | 'instructor') => Promise<PublicUser>;
   register: (payload: {
@@ -30,7 +33,31 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<PublicUser | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string>('');
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const userRef = useRef<PublicUser | null>(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  const clearSessionExpiredNotice = useCallback(() => {
+    setSessionExpiredNotice('');
+  }, []);
+
+  useEffect(() => {
+    registerUnauthorizedHandler(() => {
+      if (!userRef.current) return;
+      setAuthToken(null);
+      setUser(null);
+      setEnrollments([]);
+      setSessionExpiredNotice('Your session has expired. Please sign in again to continue.');
+    });
+    return () => {
+      registerUnauthorizedHandler(null);
+    };
+  }, []);
 
   const refreshEnrollments = useCallback(async () => {
     try {
@@ -44,7 +71,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshMe = useCallback(async () => {
     try {
       const res = await api.getMe();
+      if (res.token) {
+        setAuthToken(res.token);
+      }
       setUser(res.user);
+      setSessionExpiredNotice('');
       await refreshEnrollments();
       return res.user;
     } catch {
@@ -52,9 +83,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [refreshEnrollments]);
 
+  useEffect(() => {
+    let active = true;
+    refreshMe().finally(() => {
+      if (active) {
+        setAuthLoading(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshMe]);
+
   const applySession = useCallback(async (token: string, nextUser: PublicUser) => {
     setAuthToken(token);
     setUser(nextUser);
+    setSessionExpiredNotice('');
+    setAuthLoading(false);
     try {
       const res = await api.getEnrollments();
       setEnrollments(res.enrollments);
@@ -109,6 +154,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthToken(null);
     setUser(null);
     setEnrollments([]);
+    setSessionExpiredNotice('');
+    api.logout().catch(() => {});
   }, []);
 
   const upsertEnrollment = useCallback((enrollment: Enrollment) => {
@@ -131,6 +178,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     <AuthContext.Provider
       value={{
         user,
+        authLoading,
+        sessionExpiredNotice,
+        clearSessionExpiredNotice,
         enrollments,
         login,
         register,

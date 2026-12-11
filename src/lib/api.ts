@@ -39,6 +39,7 @@ import type {
 } from '../types/lms';
 
 let memoryToken: string | null = null;
+let unauthorizedHandler: ((url: string, message: string) => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   memoryToken = token;
@@ -48,17 +49,44 @@ export function getAuthToken(): string | null {
   return memoryToken;
 }
 
+export function registerUnauthorizedHandler(handler: ((url: string, message: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+const AUTH_CREDENTIAL_ENDPOINTS = [
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/admin-login',
+  '/api/auth/claim-admin',
+  '/api/auth/me',
+  '/api/auth/logout',
+];
+
+export class ApiRequestError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
   }
+  headers.set('X-Requested-With', 'BHG-LMS');
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
 
   const res = await fetch(url, {
     ...options,
+    credentials: 'include',
     headers,
   });
 
@@ -77,7 +105,12 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
-    throw new Error(typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`);
+    const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    const code = typeof data?.code === 'string' ? data.code : undefined;
+    if (res.status === 401 && unauthorizedHandler && !AUTH_CREDENTIAL_ENDPOINTS.some((ep) => url.startsWith(ep))) {
+      unauthorizedHandler(url, message);
+    }
+    throw new ApiRequestError(message, res.status, code);
   }
   if (rawText && !parsedOk) {
     throw new Error('Server returned an unexpected response format. Please refresh and try again.');
@@ -85,9 +118,26 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface AdminStatusResponse {
+  configuredViaEnv: boolean;
+  claimed: boolean;
+  claimedAt?: string | null;
+  storageDurable?: boolean;
+}
+
 export const api = {
-  getAdminStatus: () => apiFetch<{ configuredViaEnv: boolean; claimed: boolean }>('/api/auth/admin-status'),
-  getMe: () => apiFetch<{ user: PublicUser }>('/api/auth/me'),
+  getAdminStatus: () =>
+    apiFetch<AdminStatusResponse>('/api/auth/admin-status', {
+      cache: 'no-store',
+    }),
+  getMe: () =>
+    apiFetch<{ user: PublicUser; token?: string }>('/api/auth/me', {
+      cache: 'no-store',
+    }),
+  logout: () =>
+    apiFetch<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
   register: (body: {
     name: string;
     email: string;
@@ -484,10 +534,18 @@ export const api = {
       body: JSON.stringify({ text }),
     }),
 
-  getClassroomMediaStatus: () => apiFetch<{ status: ClassroomMediaStatus }>('/api/classrooms/config-status'),
-  getVirtualClassrooms: () => apiFetch<{ classrooms: VirtualClassroom[] }>('/api/classrooms'),
+  getClassroomMediaStatus: () =>
+    apiFetch<{ status: ClassroomMediaStatus }>('/api/classrooms/config-status', {
+      cache: 'no-store',
+    }),
+  getVirtualClassrooms: () =>
+    apiFetch<{ classrooms: VirtualClassroom[] }>('/api/classrooms', {
+      cache: 'no-store',
+    }),
   getVirtualClassroom: (classroomId: string) =>
-    apiFetch<{ classroom: VirtualClassroom; isHost: boolean }>(`/api/classrooms/${encodeURIComponent(classroomId)}`),
+    apiFetch<{ classroom: VirtualClassroom; isHost: boolean }>(`/api/classrooms/${encodeURIComponent(classroomId)}`, {
+      cache: 'no-store',
+    }),
   createVirtualClassroom: (body: {
     courseId: string;
     subjectName?: string;
@@ -504,7 +562,7 @@ export const api = {
     assignedTeacherIds?: string[];
     allowAudioOnly?: boolean;
   }) =>
-    apiFetch<{ classroom: VirtualClassroom; reminder: LessonReminder }>('/api/classrooms', {
+    apiFetch<{ classroom: VirtualClassroom; reminder: LessonReminder; storageDurable?: boolean }>('/api/classrooms', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -715,9 +773,14 @@ export const api = {
       scheduledCount: number;
       endedCount: number;
       recentAttendance: ClassroomAttendanceRecord[];
-    }>('/api/admin/classrooms/monitor'),
+    }>('/api/admin/classrooms/monitor', {
+      cache: 'no-store',
+    }),
 
-  getReminders: () => apiFetch<{ reminders: LessonReminder[] }>('/api/reminders'),
+  getReminders: () =>
+    apiFetch<{ reminders: LessonReminder[] }>('/api/reminders', {
+      cache: 'no-store',
+    }),
   markReminderRead: (reminderId: string) =>
     apiFetch<{ reminder: LessonReminder }>(`/api/reminders/${encodeURIComponent(reminderId)}/read`, {
       method: 'POST',

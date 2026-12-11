@@ -101,7 +101,7 @@ type ConsoleTab =
   | 'grading';
 
 export const AdminConsolePage: React.FC = () => {
-  const { user, logout } = useAuth();
+  const { user, authLoading, sessionExpiredNotice, logout } = useAuth();
   const [searchParams] = useSearchParams();
   const isAdmin = user?.role === 'admin';
   const [tab, setTab] = useState<ConsoleTab>(() => {
@@ -450,10 +450,28 @@ export const AdminConsolePage: React.FC = () => {
     };
   }, []);
 
+  if (authLoading) {
+    return (
+      <div className="pt-36 pb-24 px-6 min-h-[70vh] bg-brand-offwhite flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-8 h-8 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-navy/60">
+            Verifying Administration Session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!isStaff) {
     return (
       <div className="pt-32 pb-20 px-6 max-w-xl mx-auto text-center space-y-5">
         <h1 className="font-serif text-4xl font-bold text-brand-navy">Faculty & Administration Console</h1>
+        {sessionExpiredNotice && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            {sessionExpiredNotice}
+          </div>
+        )}
         <p className="text-brand-navy/70 text-sm leading-relaxed">
           Sign in with a Verified Faculty Tutor account or Administrator Passcode to create courses, manage live virtual
           classes, grade assignments, and review admissions requests.
@@ -1204,7 +1222,9 @@ export const AdminConsolePage: React.FC = () => {
           setReminders((prev) => [res.reminder, ...(Array.isArray(prev) ? prev : [])]);
         }
         setNotice(
-          `Created B.H.G Virtual Classroom "${res.classroom.topic}" for ${res.classroom.subjectName} (${res.classroom.className || res.classroom.level}) — ${formatGhanaDateTime(res.classroom.startTimeIso)}. Reminder set: ${formatReminderLeadLabel(res.classroom.reminderLeadMinutes)}.`
+          res.storageDurable === false
+            ? `Created B.H.G Virtual Classroom "${res.classroom.topic}", but durable cloud storage (Upstash Redis) is not configured in this environment so records may reset on server restart.`
+            : `Created B.H.G Virtual Classroom "${res.classroom.topic}" for ${res.classroom.subjectName} (${res.classroom.className || res.classroom.level}) — ${formatGhanaDateTime(res.classroom.startTimeIso)}. Reminder set: ${formatReminderLeadLabel(res.classroom.reminderLeadMinutes)}.`
         );
       }
       setShowScheduleForm(false);

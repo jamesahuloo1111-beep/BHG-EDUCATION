@@ -46,7 +46,7 @@ import type {
 } from '../types/lms';
 
 export const TeacherSchedulePage: React.FC = () => {
-  const { user, logout, refreshMe } = useAuth();
+  const { user, authLoading, sessionExpiredNotice, logout, refreshMe } = useAuth();
   const isStaff = user?.role === 'instructor' || user?.role === 'admin';
   const isAdmin = user?.role === 'admin';
   const isVerifiedAccess =
@@ -149,10 +149,28 @@ export const TeacherSchedulePage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [isVerifiedAccess]);
 
+  if (authLoading) {
+    return (
+      <div className="pt-36 pb-24 px-6 min-h-[70vh] bg-brand-offwhite flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <div className="w-8 h-8 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-navy/60">
+            Restoring Teacher Session...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!isStaff) {
     return (
       <div className="pt-32 pb-20 px-6 max-w-xl mx-auto text-center space-y-5">
         <h1 className="font-serif text-4xl font-bold text-brand-navy">Teacher Schedule &amp; Virtual Classrooms</h1>
+        {sessionExpiredNotice && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            {sessionExpiredNotice}
+          </div>
+        )}
         <p className="text-brand-navy/70 text-sm leading-relaxed">
           Sign in with your Teachers Portal account to schedule B.H.G Virtual Classroom lessons for your assigned
           subjects and send class reminders to your students.
@@ -342,7 +360,9 @@ export const TeacherSchedulePage: React.FC = () => {
         }
         setLatestCreatedClassroom(res.classroom);
         setNotice(
-          `B.H.G Virtual Classroom created for ${res.classroom.subjectName} (${res.classroom.className || res.classroom.level}) — ${formatGhanaDateTime(res.classroom.startTimeIso)}.`
+          res.storageDurable === false
+            ? `B.H.G Virtual Classroom created for ${res.classroom.subjectName}, but durable cloud storage (Upstash Redis) is not configured in this environment so it may reset on server restart.`
+            : `B.H.G Virtual Classroom created for ${res.classroom.subjectName} (${res.classroom.className || res.classroom.level}) — ${formatGhanaDateTime(res.classroom.startTimeIso)}.`
         );
         handleCloseSchedulingPanel();
       }

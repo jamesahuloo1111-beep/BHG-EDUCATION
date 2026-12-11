@@ -52,6 +52,7 @@ export interface AdminConfig {
   claimedSalt?: string;
   claimedEmail?: string;
   claimedName?: string;
+  claimedAt?: string;
 }
 
 export interface StoredTeacherDocument extends TeacherDocumentRef {
@@ -158,19 +159,71 @@ function getDbFilePath(): string {
   return path.join(resolveWritableDataDir(), 'bhg-lms.json');
 }
 
-// Ephemeral fallback if SESSION_SECRET env var is not configured
+// Ephemeral fallback if neither SESSION_SECRET nor Upstash Redis is configured
 const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const REMOTE_SESSION_SECRET_KEY = 'bhg:security:session-secret:v1';
+let resolvedRemoteSessionSecret: string | null = null;
+let pendingRemoteSecretLoad: Promise<void> | null = null;
 let warnedMissingSecret = false;
+
+export function isSessionSecretConfiguredViaEnv(): boolean {
+  const configured = process.env.SESSION_SECRET?.trim();
+  return Boolean(configured && configured.length >= 16);
+}
+
+export function isSessionSecretShared(): boolean {
+  return isSessionSecretConfiguredViaEnv() || Boolean(resolvedRemoteSessionSecret);
+}
+
+export async function ensureSharedSessionSecretFromRemote(): Promise<void> {
+  if (isSessionSecretConfiguredViaEnv() || resolvedRemoteSessionSecret || !isRemoteStorageConfigured()) {
+    return;
+  }
+  if (pendingRemoteSecretLoad) {
+    await pendingRemoteSecretLoad;
+    return;
+  }
+  pendingRemoteSecretLoad = (async () => {
+    try {
+      const existing = await runRemoteKvCommand<string | null>(['GET', REMOTE_SESSION_SECRET_KEY], 5000);
+      if (existing.ok && typeof existing.result === 'string' && existing.result.trim().length >= 32) {
+        resolvedRemoteSessionSecret = existing.result.trim();
+        return;
+      }
+      const generated = crypto.randomBytes(32).toString('hex');
+      const nx = await runRemoteKvCommand<string | null>(['SET', REMOTE_SESSION_SECRET_KEY, generated, 'NX'], 5000);
+      if (nx.ok && nx.result === 'OK') {
+        resolvedRemoteSessionSecret = generated;
+        return;
+      }
+      const winner = await runRemoteKvCommand<string | null>(['GET', REMOTE_SESSION_SECRET_KEY], 5000);
+      if (winner.ok && typeof winner.result === 'string' && winner.result.trim().length >= 32) {
+        resolvedRemoteSessionSecret = winner.result.trim();
+      }
+    } catch (err) {
+      console.warn(
+        '[BHG-SECURITY] Unable to load shared session signing key from Upstash Redis:',
+        err instanceof Error ? err.message : err
+      );
+    } finally {
+      pendingRemoteSecretLoad = null;
+    }
+  })();
+  await pendingRemoteSecretLoad;
+}
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
   if (configured && configured.length >= 16) {
     return configured;
   }
+  if (resolvedRemoteSessionSecret) {
+    return resolvedRemoteSessionSecret;
+  }
   if (!warnedMissingSecret && (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1')) {
     warnedMissingSecret = true;
     console.warn(
-      '[BHG-SECURITY] SESSION_SECRET environment variable (>=16 chars) is not set. Using ephemeral fallback secret; sessions will not survive cold starts across serverless instances.'
+      '[BHG-SECURITY] SESSION_SECRET environment variable (>=16 chars) is not set and Upstash Redis shared secret is unavailable. Sessions will not survive cold starts across serverless instances.'
     );
   }
   return FALLBACK_SESSION_SECRET;
@@ -668,6 +721,8 @@ export async function hydrateDbFromRemote(force = false): Promise<LmsDatabase> {
   }
 
   try {
+    // Hydrate shared session secret first so multi-instance token verification works consistently even before SESSION_SECRET env is configured
+    await ensureSharedSessionSecretFromRemote();
     // Wait for any in-flight remote write from this process before reading
     await pendingRemoteWrite;
 

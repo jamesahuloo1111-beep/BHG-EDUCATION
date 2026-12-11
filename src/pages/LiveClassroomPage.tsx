@@ -59,8 +59,8 @@ const INK_COLORS = [
 ] as const;
 
 export const LiveClassroomPage: React.FC = () => {
-  const { user } = useAuth();
-  const { firebaseUser, connectGoogleSync, disconnectGoogleSync, syncError } = useFirebase();
+  const { user, authLoading, sessionExpiredNotice } = useAuth();
+  const { firebaseUser, isFirebaseConfigured, connectGoogleSync, disconnectGoogleSync, syncError } = useFirebase();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedRoomId = searchParams.get('room') || '';
   const requestedMode: ClassroomJoinMode = searchParams.get('mode') === 'audio_only' ? 'audio_only' : 'video';
@@ -129,6 +129,7 @@ export const LiveClassroomPage: React.FC = () => {
   }, [requestedSessionId]);
 
   const loadClassrooms = useCallback(async () => {
+    if (authLoading) return;
     if (!user) {
       setClassrooms([]);
       setClassroomLoadError('');
@@ -168,7 +169,7 @@ export const LiveClassroomPage: React.FC = () => {
     } catch (err) {
       setClassroomLoadError(err instanceof Error ? err.message : 'Unable to load classrooms.');
     }
-  }, [user, requestedRoomId, activeClassroomId]);
+  }, [authLoading, user, requestedRoomId, activeClassroomId]);
 
   useEffect(() => {
     loadClassrooms();
@@ -518,7 +519,7 @@ export const LiveClassroomPage: React.FC = () => {
                   <Calendar className="w-3.5 h-3.5" /> Schedule / Manage Classrooms
                 </Link>
               )}
-              {user && (
+              {user && isFirebaseConfigured && (
                 <button
                   type="button"
                   onClick={() => (firebaseUser ? disconnectGoogleSync() : connectGoogleSync())}
@@ -531,7 +532,7 @@ export const LiveClassroomPage: React.FC = () => {
                 </button>
               )}
             </div>
-            {syncError && <p className="text-xs text-red-700">{syncError}</p>}
+            {isFirebaseConfigured && syncError && <p className="text-xs text-red-700">{syncError}</p>}
           </div>
           <div className="lg:col-span-5">
             <div className="aspect-[16/9] rounded-xl overflow-hidden border border-brand-gold/30 bg-brand-navy/5">
@@ -546,7 +547,14 @@ export const LiveClassroomPage: React.FC = () => {
         </div>
 
         {/* Scheduled & Active B.H.G Virtual Classrooms Selector */}
-        {user ? (
+        {authLoading ? (
+          <div className="bg-white rounded-2xl border border-brand-navy/10 p-10 flex flex-col items-center justify-center gap-3 text-center">
+            <div className="w-7 h-7 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-navy/60">
+              Restoring Classroom Session...
+            </p>
+          </div>
+        ) : user ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-serif text-xl font-bold text-brand-navy">
@@ -665,12 +673,12 @@ export const LiveClassroomPage: React.FC = () => {
           <div className="bg-brand-navy text-white rounded-2xl p-6 md:p-8 flex flex-wrap items-center justify-between gap-4 border border-brand-gold/30">
             <div className="space-y-1.5">
               <p className="text-xs font-semibold uppercase tracking-widest text-brand-gold-light">
-                Verified Access Required
+                {sessionExpiredNotice ? 'Session Expired' : 'Verified Access Required'}
               </p>
               <h2 className="font-serif text-2xl font-bold">Sign in to Enter Your B.H.G Virtual Classroom</h2>
               <p className="text-xs sm:text-sm text-white/75 max-w-2xl">
-                Students, verified teachers, and administrators join live two-way video or audio-only lessons using their
-                B.H.G account credentials.
+                {sessionExpiredNotice ||
+                  'Students, verified teachers, and administrators join live two-way video or audio-only lessons using their B.H.G account credentials.'}
               </p>
             </div>
             <Link

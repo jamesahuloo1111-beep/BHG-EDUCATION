@@ -1,8 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, BookOpen, CheckCircle2, GraduationCap, KeyRound, Mail, ShieldCheck, UserCheck } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  KeyRound,
+  Mail,
+  ShieldCheck,
+  UserCheck,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { api } from '../lib/api';
+import { ApiRequestError, api, type AdminStatusResponse } from '../lib/api';
 import {
   getAllCatalogSubjects,
   groupTeacherSubjectsByLevelAndCategory,
@@ -29,7 +40,7 @@ export const LoginPage: React.FC = () => {
   const emailParam = searchParams.get('email') || '';
 
   const navigate = useNavigate();
-  const { user, login, register, adminLogin, claimAdmin } = useAuth();
+  const { user, sessionExpiredNotice, login, register, adminLogin, claimAdmin } = useAuth();
 
   const [section, setSection] = useState<PortalSection>(() => resolveInitialSection(tabParam));
   const [studentMode, setStudentMode] = useState<'signin' | 'register'>('signin');
@@ -68,10 +79,13 @@ export const LoginPage: React.FC = () => {
   const [recoveryLoading, setRecoveryLoading] = useState(false);
 
   // Administration
-  const [adminStatus, setAdminStatus] = useState<{ configuredViaEnv: boolean; claimed: boolean } | null>(null);
+  const [adminStatus, setAdminStatus] = useState<AdminStatusResponse | null>(null);
+  const [adminStatusLoading, setAdminStatusLoading] = useState(true);
   const [adminStatusError, setAdminStatusError] = useState('');
   const [adminStatusRetryKey, setAdminStatusRetryKey] = useState(0);
   const [adminPasscode, setAdminPasscode] = useState('');
+  const [confirmAdminPasscode, setConfirmAdminPasscode] = useState('');
+  const [showAdminPasscode, setShowAdminPasscode] = useState(false);
   const [claimName, setClaimName] = useState('B.H.G Administrator');
   const [claimEmail, setClaimEmail] = useState('bhgeduconsult7@gmail.com');
 
@@ -88,21 +102,31 @@ export const LoginPage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    setAdminStatusLoading(true);
     setAdminStatusError('');
     api
       .getAdminStatus()
       .then((status) => {
-        if (active) setAdminStatus(status);
+        if (active) {
+          setAdminStatus(status);
+          setAdminStatusError('');
+        }
       })
       .catch((err) => {
         if (active) {
+          setAdminStatus(null);
           setAdminStatusError(err instanceof Error ? err.message : 'Unable to check administrator setup status.');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setAdminStatusLoading(false);
         }
       });
     return () => {
       active = false;
     };
-  }, [adminStatusRetryKey]);
+  }, [adminStatusRetryKey, section]);
 
   useEffect(() => {
     api
@@ -291,16 +315,59 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setError('');
     setNotice('');
+
+    if (adminStatusLoading || !adminStatus) {
+      setError('Still verifying administrator setup status. Please wait a moment and try again.');
+      return;
+    }
+
+    const needsClaim = !adminStatus.configuredViaEnv && !adminStatus.claimed;
+    if (needsClaim) {
+      if (claimName.trim().length < 2) {
+        setError('Please enter the primary administrator full name (at least 2 characters).');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(claimEmail.trim())) {
+        setError('Please enter a valid administrator email address.');
+        return;
+      }
+      if (adminPasscode.trim().length < 8) {
+        setError('Administrator passcode must be at least 8 characters.');
+        return;
+      }
+      if (adminPasscode !== confirmAdminPasscode) {
+        setError('Administrator passcodes do not match. Please re-enter to confirm.');
+        return;
+      }
+    }
+
     setLoading(true);
     try {
-      const needsClaim = adminStatus && !adminStatus.configuredViaEnv && !adminStatus.claimed;
       if (needsClaim) {
-        await claimAdmin({ name: claimName, email: claimEmail, passcode: adminPasscode });
+        await claimAdmin({
+          name: claimName.trim(),
+          email: claimEmail.trim().toLowerCase(),
+          passcode: adminPasscode,
+        });
       } else {
         await adminLogin(adminPasscode);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Administrator verification failed.');
+      if (err instanceof ApiRequestError && err.code === 'ADMIN_NOT_CLAIMED') {
+        setAdminStatus({
+          configuredViaEnv: false,
+          claimed: false,
+          claimedAt: null,
+          storageDurable: adminStatus.storageDurable,
+        });
+        setConfirmAdminPasscode('');
+        setNotice(
+          'Primary administrator access has not been claimed yet. Complete the initial setup below to register your administrator credentials.'
+        );
+        setAdminStatusRetryKey((k) => k + 1);
+      } else {
+        setError(err instanceof Error ? err.message : 'Administrator verification failed.');
+      }
     } finally {
       setLoading(false);
     }
@@ -514,6 +581,11 @@ export const LoginPage: React.FC = () => {
         </div>
 
         <div className="p-5 sm:p-8">
+          {sessionExpiredNotice && !error && (
+            <div className="mb-5 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-sm leading-relaxed">
+              {sessionExpiredNotice}
+            </div>
+          )}
           {notice && (
             <div className="mb-5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm leading-relaxed">
               {notice}
@@ -849,7 +921,7 @@ export const LoginPage: React.FC = () => {
 
           {/* ADMINISTRATION SECTION */}
           {section === 'admin' && (
-            <form onSubmit={handleAdminSubmit} className="space-y-5">
+            <div className="space-y-5">
               <div className="border-b border-brand-navy/10 pb-3">
                 <h2 className="font-serif text-xl font-bold text-brand-navy">Administration Console</h2>
                 <p className="text-xs text-brand-navy/60">
@@ -857,80 +929,144 @@ export const LoginPage: React.FC = () => {
                 </p>
               </div>
 
-              {adminStatusError && (
-                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-3 text-xs text-red-800">
-                  <span>{adminStatusError}</span>
+              {adminStatusLoading ? (
+                <div className="py-10 flex flex-col items-center justify-center gap-3 text-center">
+                  <div className="w-7 h-7 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-navy/60">
+                    Checking Administrator Setup Status...
+                  </p>
+                </div>
+              ) : adminStatusError || !adminStatus ? (
+                <div className="p-4 rounded-xl bg-red-50 border border-red-200 space-y-3 text-xs text-red-800">
+                  <p className="font-semibold">Unable to verify administrator initialization status.</p>
+                  <p>{adminStatusError || 'The authentication server did not return setup status.'}</p>
                   <button
                     type="button"
                     onClick={() => setAdminStatusRetryKey((k) => k + 1)}
-                    className="font-semibold underline hover:text-red-950 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center justify-center bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
                   >
-                    Retry
+                    Retry Status Check
                   </button>
                 </div>
-              )}
+              ) : (
+                <form onSubmit={handleAdminSubmit} className="space-y-5">
+                  <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-gold/30 flex gap-3 items-start text-xs text-brand-navy/80">
+                    <ShieldCheck className="w-4 h-4 text-brand-gold shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-semibold text-brand-navy">
+                        {needsFirstRunClaim
+                          ? 'Initial Administrator Setup Required'
+                          : adminStatus.configuredViaEnv
+                            ? 'Protected by Server Environment Passcode'
+                            : 'Primary Administrator Claimed & Active'}
+                      </p>
+                      <p>
+                        {needsFirstRunClaim
+                          ? 'Register the primary B.H.G administrator below with a strong passcode (minimum 8 characters). Once claimed, this setup locks automatically and only your passcode will unlock the console.'
+                          : 'Enter the administrator passcode to grant or revoke student subject access, review admissions, and oversee the platform.'}
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="p-4 rounded-xl bg-brand-offwhite border border-brand-gold/30 flex gap-3 items-start text-xs text-brand-navy/80">
-                <ShieldCheck className="w-4 h-4 text-brand-gold shrink-0 mt-0.5" />
-                <p>
-                  {needsFirstRunClaim
-                    ? 'First-run setup: choose an administrator passcode below to claim the B.H.G Administration Console.'
-                    : 'Enter the administrator passcode to grant or revoke student subject access, review admissions, and oversee the platform.'}
-                </p>
-              </div>
+                  {needsFirstRunClaim && adminStatus.storageDurable === false && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                      <strong>Hosting note:</strong> Ephemeral serverless storage is currently active. After claiming
+                      access, set <code className="font-mono font-semibold">ADMIN_PASSCODE</code> or connect Upstash
+                      Redis in your deployment environment variables so administrator credentials remain permanent
+                      across serverless restarts.
+                    </div>
+                  )}
 
-              {needsFirstRunClaim && (
-                <>
+                  {needsFirstRunClaim && (
+                    <>
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">Primary Administrator Full Name</span>
+                        <input
+                          required
+                          minLength={2}
+                          type="text"
+                          value={claimName}
+                          onChange={(e) => setClaimName(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                          placeholder="e.g. James Nii Trebi Ahuloo"
+                        />
+                      </label>
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">Primary Administrator Email</span>
+                        <input
+                          required
+                          type="email"
+                          value={claimEmail}
+                          onChange={(e) => setClaimEmail(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                          placeholder="bhgeduconsult7@gmail.com"
+                        />
+                      </label>
+                    </>
+                  )}
+
                   <label className="block space-y-1.5">
-                    <span className="text-xs font-semibold text-brand-navy">Administrator Name</span>
-                    <input
-                      required
-                      type="text"
-                      value={claimName}
-                      onChange={(e) => setClaimName(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
-                    />
+                    <span className="text-xs font-semibold text-brand-navy">
+                      {needsFirstRunClaim ? 'Create Administrator Passcode (min 8 chars)' : 'Administrator Passcode'}
+                    </span>
+                    <div className="relative">
+                      <input
+                        required
+                        minLength={needsFirstRunClaim ? 8 : 1}
+                        type={showAdminPasscode ? 'text' : 'password'}
+                        value={adminPasscode}
+                        onChange={(e) => setAdminPasscode(e.target.value)}
+                        autoComplete={needsFirstRunClaim ? 'new-password' : 'current-password'}
+                        className="w-full pl-3.5 pr-11 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                        placeholder={
+                          needsFirstRunClaim
+                            ? 'Choose a secure administrator passcode'
+                            : 'Enter administrator passcode'
+                        }
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPasscode((prev) => !prev)}
+                        aria-label={showAdminPasscode ? 'Hide passcode' : 'Show passcode'}
+                        className="absolute inset-y-0 right-0 px-3 flex items-center text-brand-navy/50 hover:text-brand-navy"
+                      >
+                        {showAdminPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </label>
-                  <label className="block space-y-1.5">
-                    <span className="text-xs font-semibold text-brand-navy">Administrator Email</span>
-                    <input
-                      required
-                      type="email"
-                      value={claimEmail}
-                      onChange={(e) => setClaimEmail(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
-                    />
-                  </label>
-                </>
+
+                  {needsFirstRunClaim && (
+                    <label className="block space-y-1.5">
+                      <span className="text-xs font-semibold text-brand-navy">Confirm Administrator Passcode</span>
+                      <input
+                        required
+                        minLength={8}
+                        type={showAdminPasscode ? 'text' : 'password'}
+                        value={confirmAdminPasscode}
+                        onChange={(e) => setConfirmAdminPasscode(e.target.value)}
+                        autoComplete="new-password"
+                        className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                        placeholder="Re-enter administrator passcode"
+                      />
+                    </label>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors disabled:opacity-60"
+                  >
+                    {loading
+                      ? needsFirstRunClaim
+                        ? 'Claiming Administrator Access...'
+                        : 'Verifying...'
+                      : needsFirstRunClaim
+                        ? 'Claim Administrator Access'
+                        : 'Unlock Administration Console'}
+                  </button>
+                </form>
               )}
-
-              <label className="block space-y-1.5">
-                <span className="text-xs font-semibold text-brand-navy">
-                  {needsFirstRunClaim ? 'Create Administrator Passcode (min 6 chars)' : 'Administrator Passcode'}
-                </span>
-                <input
-                  required
-                  minLength={6}
-                  type="password"
-                  value={adminPasscode}
-                  onChange={(e) => setAdminPasscode(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
-                  placeholder="Enter administrator passcode"
-                />
-              </label>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors disabled:opacity-60"
-              >
-                {loading
-                  ? 'Verifying...'
-                  : needsFirstRunClaim
-                    ? 'Claim Administrator Access'
-                    : 'Unlock Administration Console'}
-              </button>
-            </form>
+            </div>
           )}
         </div>
       </div>

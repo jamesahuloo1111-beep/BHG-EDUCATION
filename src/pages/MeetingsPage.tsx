@@ -76,7 +76,7 @@ function inviteStatusBadge(status?: MeetingInviteStatus): { label: string; class
 }
 
 export const MeetingsPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, authLoading, sessionExpiredNotice } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedRoomId = searchParams.get('room') || '';
   const requestedInviteId = searchParams.get('invite') || '';
@@ -160,6 +160,7 @@ export const MeetingsPage: React.FC = () => {
   }, [isStaff]);
 
   const loadMeetings = useCallback(async () => {
+    if (authLoading) return;
     if (!user) {
       setMeetings([]);
       return;
@@ -197,7 +198,7 @@ export const MeetingsPage: React.FC = () => {
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load meetings.');
     }
-  }, [user, requestedRoomId, activeMeetingId]);
+  }, [authLoading, user, requestedRoomId, activeMeetingId]);
 
   useEffect(() => {
     void loadMeetings();
@@ -540,17 +541,24 @@ export const MeetingsPage: React.FC = () => {
           </div>
         )}
 
-        {/* Unauthenticated Gate */}
-        {!user ? (
+        {/* Auth Loading / Unauthenticated Gate */}
+        {authLoading ? (
+          <div className="bg-white rounded-2xl border border-brand-navy/10 p-10 flex flex-col items-center justify-center gap-3 text-center">
+            <div className="w-7 h-7 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-navy/60">
+              Restoring Meetings Session...
+            </p>
+          </div>
+        ) : !user ? (
           <div className="bg-brand-navy text-white rounded-2xl p-6 md:p-8 flex flex-wrap items-center justify-between gap-4 border border-brand-gold/30">
             <div className="space-y-1.5">
               <p className="text-xs font-semibold uppercase tracking-widest text-brand-gold-light">
-                Account Required
+                {sessionExpiredNotice ? 'Session Expired' : 'Account Required'}
               </p>
               <h2 className="font-serif text-2xl font-bold">Sign in to Join or Start B.H.G Video Meetings</h2>
               <p className="text-xs sm:text-sm text-white/75 max-w-2xl">
-                Administrators, verified teachers, and enrolled students sign in with their B.H.G account to receive
-                live group call alerts and join secure video or audio meetings.
+                {sessionExpiredNotice ||
+                  'Administrators, verified teachers, and enrolled students sign in with their B.H.G account to receive live group call alerts and join secure video or audio meetings.'}
               </p>
             </div>
             <Link

@@ -13,6 +13,8 @@ import {
   hashPassword,
   hydrateDbFromRemote,
   isRemoteStorageConfigured,
+  isSessionSecretConfiguredViaEnv,
+  isSessionSecretShared,
   resolveWritableDataDir,
   safeCompareStrings,
   sanitizeText,
@@ -92,11 +94,97 @@ interface AuthenticatedRequest extends Request {
   authUser?: SessionPayload;
 }
 
+const SESSION_COOKIE_NAME = 'bhg_session';
+const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60;
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  if (!header || typeof header !== 'string') return {};
+  const cookies: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return Boolean(req.secure);
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const encoded = encodeURIComponent(token);
+  const attrs = [`${SESSION_COOKIE_NAME}=${encoded}`, 'HttpOnly', 'Path=/', `Max-Age=${SESSION_MAX_AGE_SECONDS}`];
+  if (isSecureRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = [`${SESSION_COOKIE_NAME}=`, 'HttpOnly', 'Path=/', 'Max-Age=0'];
+  if (isSecureRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function isCookieMutationCsrfSafe(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  const customHeader = req.headers['x-requested-with'];
+  if (typeof customHeader === 'string' && customHeader.trim().length > 0) {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const forwardedHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase()
+      : '';
+  const expectedHost = (forwardedHost || req.get('host') || '').toLowerCase();
+  if (typeof origin === 'string' && origin && expectedHost) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (originHost === expectedHost) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function extractBearer(req: Request): SessionPayload | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  const token = header.slice('Bearer '.length).trim();
-  return verifySessionToken(token);
+  if (header && header.startsWith('Bearer ')) {
+    const token = header.slice('Bearer '.length).trim();
+    const verified = verifySessionToken(token);
+    if (verified) return verified;
+  }
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (!cookieToken) return null;
+  if (!isCookieMutationCsrfSafe(req)) return null;
+  return verifySessionToken(cookieToken);
 }
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
@@ -410,8 +498,22 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         const isMutation =
           !isSignalRelay &&
           (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE');
-        const forceRefresh = !initialRemoteHydrationDone || isMutation;
-        // Force fresh read on first invocation and before mutations so concurrent Vercel lambdas never overwrite newer cloud data
+        const isFreshReadRoute =
+          !isSignalRelay &&
+          (req.path === '/auth/admin-status' ||
+            req.path === '/auth/admin-login' ||
+            req.path === '/auth/claim-admin' ||
+            req.path === '/auth/me' ||
+            req.path === '/classrooms' ||
+            req.path.startsWith('/classrooms/') ||
+            req.path === '/reminders' ||
+            req.path === '/enrollments' ||
+            req.path === '/admissions' ||
+            req.path === '/admissions/mine' ||
+            req.path.startsWith('/payments/') ||
+            req.path.startsWith('/admin/'));
+        const forceRefresh = !initialRemoteHydrationDone || isMutation || isFreshReadRoute;
+        // Force fresh read on first invocation, auth/classroom/admin reads, and before mutations so concurrent serverless instances stay consistent
         await hydrateDbFromRemote(forceRefresh);
         initialRemoteHydrationDone = true;
 
@@ -437,6 +539,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
   // --- Health ---
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const storage = getStorageDiagnostics();
     res.json({
       ok: true,
@@ -448,16 +551,24 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         backupCount: storage.backupCount,
         lastSavedAt: storage.lastSavedAt,
       },
+      auth: {
+        sessionSecretConfiguredViaEnv: isSessionSecretConfiguredViaEnv(),
+        sessionSecretSharedAcrossInstances: isSessionSecretShared(),
+      },
     });
   });
 
   // --- Auth & Admin Setup ---
   app.get('/api/auth/admin-status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const db = getDb();
     const envPasscode = process.env.ADMIN_PASSCODE?.trim() || '';
+    const storage = getStorageDiagnostics();
     res.json({
       configuredViaEnv: envPasscode.length > 0,
       claimed: Boolean(db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt),
+      claimedAt: db.adminConfig?.claimedAt || null,
+      storageDurable: storage.durable,
     });
   });
 
@@ -525,6 +636,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   }
 
   app.get('/api/auth/me', (req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const session = extractBearer(req);
     if (!session) {
       res.status(401).json({ error: 'Not authenticated' });
@@ -532,26 +644,37 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
     const db = getDb();
     if (session.userId === 'admin-root') {
-      res.json({
-        user: {
-          id: 'admin-root',
-          name: db.adminConfig.claimedName || 'B.H.G Administrator',
-          email: db.adminConfig.claimedEmail || 'bhgeduconsult7@gmail.com',
-          role: 'admin',
-          gradeLevel: 'Administration',
-          grantedCourseIds: [],
-          subjectAccess: {},
-          createdAt: '2026-01-01T00:00:00.000Z',
-        } satisfies PublicUser,
-      });
+      const adminUser: PublicUser = {
+        id: 'admin-root',
+        name: db.adminConfig?.claimedName || 'B.H.G Administrator',
+        email: db.adminConfig?.claimedEmail || 'bhgeduconsult7@gmail.com',
+        role: 'admin',
+        gradeLevel: 'Administration',
+        grantedCourseIds: [],
+        subjectAccess: {},
+        createdAt: db.adminConfig?.claimedAt || '2026-01-01T00:00:00.000Z',
+      };
+      const refreshedToken = signSessionToken(adminUser);
+      setSessionCookie(req, res, refreshedToken);
+      res.json({ user: adminUser, token: refreshedToken });
       return;
     }
     const user = db.users.find((u) => u.id === session.userId);
     if (!user) {
+      clearSessionCookie(req, res);
       res.status(401).json({ error: 'Session user not found' });
       return;
     }
-    res.json({ user: enrichPublicUser(user, db.courses) });
+    const pub = enrichPublicUser(user, db.courses);
+    const refreshedToken = signSessionToken(pub);
+    setSessionCookie(req, res, refreshedToken);
+    res.json({ user: pub, token: refreshedToken });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.post('/api/auth/register', (req, res) => {
@@ -653,6 +776,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const pub = enrichPublicUser(newUser, db.courses);
     const token = signSessionToken(pub);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: pub });
   });
 
@@ -689,10 +813,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const pub = enrichPublicUser(user, db.courses);
     const token = signSessionToken(pub);
+    setSessionCookie(req, res, token);
     res.json({ token, user: pub });
   });
 
   app.post('/api/auth/claim-admin', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     if (!checkRateLimit(`claim-admin:${getClientIp(req)}`, 10, 15 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many setup attempts. Please wait 15 minutes and try again.' });
       return;
@@ -703,26 +829,36 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       res.status(403).json({ error: 'Administrator passcode is already configured via server environment.' });
       return;
     }
-    if (db.adminConfig.claimedHash) {
+    if (db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt) {
       res.status(409).json({ error: 'Administrator account has already been claimed. Please sign in.' });
       return;
     }
 
-    const name = sanitizeText(req.body?.name, 80) || 'B.H.G Administrator';
-    const email = sanitizeText(req.body?.email, 120).toLowerCase() || 'bhgeduconsult7@gmail.com';
+    const name = sanitizeText(req.body?.name, 80);
+    const email = sanitizeText(req.body?.email, 120).toLowerCase();
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
 
-    if (passcode.length < 6 || passcode.length > 100) {
-      res.status(400).json({ error: 'Administrator passcode must be at least 6 characters.' });
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter the administrator full name (at least 2 characters).' });
+      return;
+    }
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please provide a valid administrator email address.' });
+      return;
+    }
+    if (passcode.trim().length < 8 || passcode.length > 100) {
+      res.status(400).json({ error: 'Administrator passcode must be between 8 and 100 characters.' });
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const { hash, salt } = hashPassword(passcode);
     db.adminConfig = {
       claimedHash: hash,
       claimedSalt: salt,
       claimedEmail: email,
       claimedName: name,
+      claimedAt: nowIso,
     };
     saveDb(db);
 
@@ -734,13 +870,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       gradeLevel: 'Administration',
       grantedCourseIds: [],
       subjectAccess: {},
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     const token = signSessionToken(adminUser);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: adminUser });
   });
 
   app.post('/api/auth/admin-login', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     if (!checkRateLimit(`admin-login:${getClientIp(req)}`, 12, 15 * 60 * 1000)) {
       res.status(429).json({ error: 'Too many administrator sign-in attempts. Please wait 15 minutes and try again.' });
       return;
@@ -757,10 +895,13 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     if (envPasscode.length > 0) {
       valid = safeCompareStrings(passcode, envPasscode);
-    } else if (db.adminConfig.claimedHash && db.adminConfig.claimedSalt) {
+    } else if (db.adminConfig?.claimedHash && db.adminConfig?.claimedSalt) {
       valid = verifyPassword(passcode, db.adminConfig.claimedHash, db.adminConfig.claimedSalt);
     } else {
-      res.status(400).json({ error: 'Administrator access has not been claimed yet.' });
+      res.status(400).json({
+        error: 'Administrator access has not been claimed yet. Complete initial administrator setup to continue.',
+        code: 'ADMIN_NOT_CLAIMED',
+      });
       return;
     }
 
@@ -771,15 +912,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const adminUser: PublicUser = {
       id: 'admin-root',
-      name: db.adminConfig.claimedName || 'B.H.G Administrator',
-      email: db.adminConfig.claimedEmail || 'bhgeduconsult7@gmail.com',
+      name: db.adminConfig?.claimedName || 'B.H.G Administrator',
+      email: db.adminConfig?.claimedEmail || 'bhgeduconsult7@gmail.com',
       role: 'admin',
       gradeLevel: 'Administration',
       grantedCourseIds: [],
       subjectAccess: {},
-      createdAt: '2026-01-01T00:00:00.000Z',
+      createdAt: db.adminConfig?.claimedAt || '2026-01-01T00:00:00.000Z',
     };
     const token = signSessionToken(adminUser);
+    setSessionCookie(req, res, token);
     res.json({ token, user: adminUser });
   });
 
@@ -2646,6 +2788,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   app.locals.canUserAccessClassroom = canUserAccessClassroom;
 
   app.get('/api/reminders', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     processDueReminders();
     const db = getDb();
     const session = req.authUser!;
@@ -2987,6 +3130,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const pubUser = enrichPublicUser(newUser, db.courses);
     const token = signSessionToken(pubUser);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       token,
       user: pubUser,
