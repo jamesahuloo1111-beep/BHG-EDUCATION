@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   BellRing,
@@ -21,9 +21,12 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { LiveKitStage } from '../components/LiveKitStage';
 import { NativeWebRtcStage } from '../components/NativeWebRtcStage';
 import { useAuth } from '../context/AuthContext';
+
+const LiveKitStage = lazy(() =>
+  import('../components/LiveKitStage').then((m) => ({ default: m.LiveKitStage }))
+);
 import { api } from '../lib/api';
 import { formatGhanaDateTime } from '../lib/time';
 import type {
@@ -191,14 +194,16 @@ export const MeetingsPage: React.FC = () => {
               setLoadError(err instanceof Error ? err.message : 'Unable to open this meeting room.');
             });
         }
-      } else if (onlyMeetings.length > 0 && !activeMeetingId) {
+      } else if (onlyMeetings.length > 0) {
         const liveFirst = onlyMeetings.find((m) => m.status === 'live') || onlyMeetings[0];
-        if (liveFirst) setActiveMeetingId(liveFirst.id);
+        if (liveFirst) {
+          setActiveMeetingId((prev) => (prev && onlyMeetings.some((m) => m.id === prev) ? prev : liveFirst.id));
+        }
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load meetings.');
     }
-  }, [authLoading, user, requestedRoomId, activeMeetingId]);
+  }, [authLoading, user, requestedRoomId]);
 
   useEffect(() => {
     void loadMeetings();
@@ -1046,22 +1051,30 @@ export const MeetingsPage: React.FC = () => {
 
                 {/* Real-Time Video/Audio Stage */}
                 {mediaStatus?.livekitConfigured ? (
-                  <LiveKitStage
-                    key={activeMeeting.id}
-                    classroom={activeMeeting}
-                    user={user}
-                    initialJoinMode={requestedMode}
-                    mediaStatus={mediaStatus}
-                    onClassroomUpdate={handleMeetingUpdated}
-                    onRealtimeSignal={(sig) => {
-                      if (sig.type === 'chat') {
-                        api
-                          .getClassroomMessages(activeMeeting.id)
-                          .then((res) => setMessages(res.messages || []))
-                          .catch(() => {});
-                      }
-                    }}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="bg-brand-navy text-white p-10 text-center text-sm text-white/75 rounded-2xl border border-brand-navy/10">
+                        Loading live meeting stage...
+                      </div>
+                    }
+                  >
+                    <LiveKitStage
+                      key={activeMeeting.id}
+                      classroom={activeMeeting}
+                      user={user}
+                      initialJoinMode={requestedMode}
+                      mediaStatus={mediaStatus}
+                      onClassroomUpdate={handleMeetingUpdated}
+                      onRealtimeSignal={(sig) => {
+                        if (sig.type === 'chat') {
+                          api
+                            .getClassroomMessages(activeMeeting.id)
+                            .then((res) => setMessages(res.messages || []))
+                            .catch(() => {});
+                        }
+                      }}
+                    />
+                  </Suspense>
                 ) : (
                   <NativeWebRtcStage
                     key={activeMeeting.id}

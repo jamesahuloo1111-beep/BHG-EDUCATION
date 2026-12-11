@@ -63,7 +63,10 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
     if (user?.shsProgramme) {
       setShsProgrammeFilter(user.shsProgramme);
     }
-  }, [lockedStudentTrack, user?.shsProgramme]);
+    if (user?.phone) {
+      setPayerPhone((prev) => prev || user.phone || '');
+    }
+  }, [lockedStudentTrack, user?.shsProgramme, user?.phone]);
 
   const activeTrack = lockedStudentTrack || viewTrack;
   const trackCourses = useMemo(
@@ -119,8 +122,14 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
 
   const syncCoursesForElectives = (electivesList: string[]) => {
     const nextIds = new Set<string>();
-    if (defaultCourseId && trackCourses.some((c) => c.id === defaultCourseId)) {
-      nextIds.add(defaultCourseId);
+    const defaultCourse = defaultCourseId ? trackCourses.find((c) => c.id === defaultCourseId) : undefined;
+    if (
+      defaultCourse &&
+      (getCourseCategory(defaultCourse) === 'core' ||
+        (selectedPkg && selectedPkg.electivesCount >= 5) ||
+        electivesList.some((el) => el.toLowerCase() === defaultCourse.subject.toLowerCase()))
+    ) {
+      nextIds.add(defaultCourse.id);
     }
     trackCourses.forEach((c) => {
       if (getCourseCategory(c) === 'core') {
@@ -173,10 +182,11 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
     if (!selectedPkg) return;
     setError('');
 
-    if (selectedPkg.electivesCount > 0 && selectedElectives.length !== selectedPkg.electivesCount) {
+    const requiredElectives = Math.min(selectedPkg.electivesCount, availableElectives.length);
+    if (requiredElectives > 0 && selectedElectives.length !== requiredElectives) {
       setError(
-        `Please choose ${selectedPkg.electivesCount} elective ${
-          selectedPkg.electivesCount === 1 ? 'subject' : 'subjects'
+        `Please choose ${requiredElectives} elective ${
+          requiredElectives === 1 ? 'subject' : 'subjects'
         } for this package.`
       );
       return;

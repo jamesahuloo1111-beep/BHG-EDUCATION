@@ -163,13 +163,13 @@ export const LiveClassroomPage: React.FC = () => {
               );
             });
         }
-      } else if (list.length > 0 && !activeClassroomId) {
-        setActiveClassroomId(list[0].id);
+      } else if (list.length > 0) {
+        setActiveClassroomId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0].id));
       }
     } catch (err) {
       setClassroomLoadError(err instanceof Error ? err.message : 'Unable to load classrooms.');
     }
-  }, [authLoading, user, requestedRoomId, activeClassroomId]);
+  }, [authLoading, user, requestedRoomId]);
 
   useEffect(() => {
     loadClassrooms();
@@ -823,9 +823,14 @@ export const LiveClassroomPage: React.FC = () => {
                       {mat.fileName ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            api.downloadClassroomMaterialBlob(activeClassroom.id, mat.id, mat.fileName || 'material')
-                          }
+                          onClick={() => {
+                            setMatError('');
+                            api
+                              .downloadClassroomMaterialBlob(activeClassroom.id, mat.id, mat.fileName || 'material')
+                              .catch((err) => {
+                                setMatError(err instanceof Error ? err.message : 'Unable to download material.');
+                              });
+                          }}
                           className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-navy hover:text-brand-gold"
                         >
                           <Download className="w-3.5 h-3.5" /> Download {mat.fileName}

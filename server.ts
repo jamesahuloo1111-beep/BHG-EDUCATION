@@ -505,9 +505,24 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         req.path.startsWith('/payments/') ||
         req.path === '/teacher-applications' ||
         req.path.startsWith('/teacher-applications/') ||
+        req.path.startsWith('/teacher/') ||
         req.path.startsWith('/documents/') ||
         req.path === '/enrollments' ||
-        req.path === '/reminders';
+        req.path === '/reminders' ||
+        req.path === '/classrooms' ||
+        req.path.startsWith('/classrooms/') ||
+        req.path === '/meetings' ||
+        req.path.startsWith('/meetings/') ||
+        req.path === '/assignments' ||
+        req.path.startsWith('/assignments/') ||
+        req.path === '/routine' ||
+        req.path.startsWith('/routine/') ||
+        req.path === '/live-sessions' ||
+        req.path.startsWith('/live-sessions/') ||
+        req.path === '/courses' ||
+        req.path.startsWith('/courses/') ||
+        req.path === '/exam-dates' ||
+        req.path.startsWith('/exam-dates/');
       if (isNoStoreRoute) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       }
@@ -526,8 +541,18 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
             req.path === '/auth/invite-info' ||
             req.path === '/classrooms' ||
             req.path.startsWith('/classrooms/') ||
+            req.path === '/meetings' ||
+            req.path.startsWith('/meetings/') ||
+            req.path.startsWith('/teacher/') ||
             req.path === '/reminders' ||
             req.path === '/enrollments' ||
+            req.path === '/assignments' ||
+            req.path === '/routine' ||
+            req.path === '/live-sessions' ||
+            req.path.startsWith('/live-sessions/') ||
+            req.path === '/courses' ||
+            req.path.startsWith('/courses/') ||
+            req.path === '/exam-dates' ||
             req.path === '/admissions' ||
             req.path === '/admissions/mine' ||
             req.path.startsWith('/payments/') ||
@@ -536,7 +561,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
             req.path.startsWith('/documents/') ||
             req.path.startsWith('/admin/'));
         const forceRefresh = !initialRemoteHydrationDone || isMutation || isFreshReadRoute;
-        // Force fresh read on first invocation, auth/classroom/admin/submission reads, and before mutations so concurrent serverless instances stay consistent
+        // Force fresh read on first invocation, auth/classroom/meeting/teacher/admin/submission reads, and before mutations so concurrent serverless instances stay consistent
         await hydrateDbFromRemote(forceRefresh);
         initialRemoteHydrationDone = true;
 

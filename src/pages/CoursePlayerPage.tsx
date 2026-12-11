@@ -24,13 +24,14 @@ import type { AssignmentSubmission, Course, Lesson, LessonDiscussion } from '../
 export const CoursePlayerPage: React.FC = () => {
   const { courseId } = useParams<{ courseId: string }>();
   const navigate = useNavigate();
-  const { user, enrollments, upsertEnrollment, enrollInCourse } = useAuth();
+  const { user, authLoading, sessionExpiredNotice, enrollments, upsertEnrollment, enrollInCourse } = useAuth();
 
   const [course, setCourse] = useState<Course | null>(null);
   const [activeLessonId, setActiveLessonId] = useState<string>('');
   const [slideIndex, setSlideIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
 
   // Quiz state
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
@@ -68,6 +69,8 @@ export const CoursePlayerPage: React.FC = () => {
     if (!courseId) return;
     let active = true;
     setLoading(true);
+    setError('');
+    setActionError('');
     api
       .getCourse(courseId)
       .then((res) => {
@@ -75,7 +78,10 @@ export const CoursePlayerPage: React.FC = () => {
         setCourse(res.course);
         const firstLesson = res.course.modules[0]?.lessons[0];
         if (firstLesson) {
-          setActiveLessonId((prev) => prev || firstLesson.id);
+          setActiveLessonId((prev) => {
+            const existsInCourse = res.course.modules.some((m) => m.lessons.some((l) => l.id === prev));
+            return existsInCourse ? prev : firstLesson.id;
+          });
         }
       })
       .catch((err) => {
@@ -100,6 +106,11 @@ export const CoursePlayerPage: React.FC = () => {
   const enrollment = enrollments.find((e) => e.courseId === courseId);
   const allLessons: Lesson[] = course ? course.modules.flatMap((m) => m.lessons) : [];
   const activeLesson = allLessons.find((l) => l.id === activeLessonId) || allLessons[0] || null;
+  const savedLessonNote = activeLesson ? enrollment?.notesByLesson?.[activeLesson.id] || '' : '';
+  const existingLessonAssignmentText =
+    activeLesson && courseId
+      ? assignments.find((a) => a.courseId === courseId && a.lessonId === activeLesson.id)?.submissionText || ''
+      : '';
 
   useEffect(() => {
     if (!courseId || !activeLesson) return;
@@ -108,12 +119,9 @@ export const CoursePlayerPage: React.FC = () => {
     setQuizResult(null);
     setAssignmentBanner('');
     setNoteSavedMsg('');
-
-    const savedNote = enrollment?.notesByLesson?.[activeLesson.id] || '';
-    setNoteDraft(savedNote);
-
-    const existingSub = assignments.find((a) => a.courseId === courseId && a.lessonId === activeLesson.id);
-    setAssignmentText(existingSub?.submissionText || '');
+    setActionError('');
+    setNoteDraft(savedLessonNote);
+    setAssignmentText(existingLessonAssignmentText);
 
     api
       .getDiscussions(courseId, activeLesson.id)
@@ -121,7 +129,19 @@ export const CoursePlayerPage: React.FC = () => {
       .catch(() => setDiscussions([]));
   }, [courseId, activeLesson?.id]);
 
-  if (loading) {
+  useEffect(() => {
+    if (savedLessonNote) {
+      setNoteDraft((prev) => (prev ? prev : savedLessonNote));
+    }
+  }, [savedLessonNote]);
+
+  useEffect(() => {
+    if (existingLessonAssignmentText) {
+      setAssignmentText((prev) => (prev ? prev : existingLessonAssignmentText));
+    }
+  }, [existingLessonAssignmentText]);
+
+  if (loading || authLoading) {
     return (
       <div className="pt-28 pb-20 px-6 max-w-7xl mx-auto">
         <div className="h-10 w-64 bg-brand-navy/10 rounded animate-pulse mb-6" />
@@ -154,6 +174,11 @@ export const CoursePlayerPage: React.FC = () => {
     return (
       <div className="pt-32 pb-20 px-6 max-w-xl mx-auto text-center space-y-5">
         <h1 className="font-serif text-3xl font-bold text-brand-navy">Sign In to Access Course Classroom</h1>
+        {sessionExpiredNotice && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            {sessionExpiredNotice}
+          </div>
+        )}
         <p className="text-brand-navy/70 text-sm leading-relaxed">
           Sign in or create a free B.H.G student account to track your completed lessons, submit quizzes, and earn your
           certificate for <span className="font-semibold text-brand-navy">{course.title}</span>.
@@ -184,11 +209,12 @@ export const CoursePlayerPage: React.FC = () => {
   const previousQuizSummary = enrollment?.quizScores?.[activeLesson.id];
 
   const handleMarkComplete = async () => {
+    setActionError('');
     try {
       const res = await api.completeLesson(course.id, activeLesson.id);
       upsertEnrollment(res.enrollment);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save progress.');
+      setActionError(err instanceof Error ? err.message : 'Unable to save progress.');
     }
   };
 
@@ -234,6 +260,7 @@ export const CoursePlayerPage: React.FC = () => {
   const handleSubmitQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeLesson.quizQuestions) return;
+    setActionError('');
     setSubmittingQuiz(true);
     try {
       const res = await api.submitQuiz(course.id, activeLesson.id, quizAnswers);
@@ -246,7 +273,7 @@ export const CoursePlayerPage: React.FC = () => {
       });
       upsertEnrollment(res.enrollment);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to grade quiz.');
+      setActionError(err instanceof Error ? err.message : 'Unable to grade quiz.');
     } finally {
       setSubmittingQuiz(false);
     }
@@ -256,6 +283,7 @@ export const CoursePlayerPage: React.FC = () => {
     e.preventDefault();
     setSubmittingAssignment(true);
     setAssignmentBanner('');
+    setActionError('');
     try {
       const res = await api.submitAssignment(course.id, activeLesson.id, assignmentText);
       upsertEnrollment(res.enrollment);
@@ -274,12 +302,13 @@ export const CoursePlayerPage: React.FC = () => {
   const handlePostDiscussion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!discussionInput.trim()) return;
+    setActionError('');
     try {
       const res = await api.postDiscussion(course.id, activeLesson.id, discussionInput);
       setDiscussions((prev) => [...prev, res.discussion]);
       setDiscussionInput('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to post question.');
+      setActionError(err instanceof Error ? err.message : 'Unable to post question.');
     }
   };
 
@@ -385,6 +414,18 @@ export const CoursePlayerPage: React.FC = () => {
 
           {/* Main Learning Workspace */}
           <div className="lg:col-span-8 space-y-6">
+            {actionError && (
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium flex items-center justify-between gap-3">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError('')}
+                  className="text-red-700 hover:underline font-semibold shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
             <div className="bg-white rounded-xl border border-brand-navy/10 p-6 md:p-8 space-y-6">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-brand-navy/10 pb-5">
                 <div className="space-y-1.5">

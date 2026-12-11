@@ -44,7 +44,13 @@ const ALLOWED_MIME_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg'
 
 function readFileAsBase64(file: File): Promise<PendingUploadFile> {
   return new Promise((resolve, reject) => {
-    const rawMime = file.type.toLowerCase();
+    const lowerName = file.name.toLowerCase();
+    let rawMime = file.type.toLowerCase();
+    if (!rawMime) {
+      if (lowerName.endsWith('.pdf')) rawMime = 'application/pdf';
+      else if (lowerName.endsWith('.png')) rawMime = 'image/png';
+      else if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')) rawMime = 'image/jpeg';
+    }
     if (!ALLOWED_MIME_TYPES.has(rawMime)) {
       reject(new Error(`"${file.name}" must be a PDF, PNG, or JPG file.`));
       return;
@@ -135,8 +141,8 @@ export const TeacherApplicationPage: React.FC = () => {
       if (!meRes && appRes?.user) {
         // user already in context
       }
-    } catch {
-      // ignore fetch error when unauthenticated
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load your teacher application status.');
     } finally {
       setLoadingPortal(false);
     }

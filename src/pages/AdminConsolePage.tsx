@@ -750,6 +750,7 @@ export const AdminConsolePage: React.FC = () => {
       const res = await api.updateAdmission(admissionId, status);
       setAdmissions((prev) => prev.map((a) => (a.id === admissionId ? res.admission : a)));
       setNotice(`Application ${res.admission.referenceCode} updated to ${status.replace('_', ' ')}.`);
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update application.');
     }
@@ -845,6 +846,7 @@ export const AdminConsolePage: React.FC = () => {
           ? `Granted ${student.name} paid access to "${course.title}".`
           : `Revoked ${student.name}'s access to "${course.title}".`
       );
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update student subject access.');
     }
@@ -862,6 +864,7 @@ export const AdminConsolePage: React.FC = () => {
       setNotice(
         `Verified ${payment.transactionRef} (${payment.packageName}) and granted ${res.student.name} access to ${res.payment.courseIds.length} subjects.`
       );
+      await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to approve payment.');
     }

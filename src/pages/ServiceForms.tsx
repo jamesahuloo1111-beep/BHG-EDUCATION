@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Award, CheckCircle2, ChevronRight, Clock, GraduationCap, ShieldCheck, Video } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -47,8 +47,15 @@ export const BECERegistrationPage: React.FC = () => {
 
   const [applicantName, setApplicantName] = useState(user?.name || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
-  const [contactPhone, setContactPhone] = useState('');
+  const [contactPhone, setContactPhone] = useState(user?.phone || '');
   const [gender, setGender] = useState('');
+
+  useEffect(() => {
+    if (!user) return;
+    setApplicantName((prev) => prev || user.name || '');
+    setContactEmail((prev) => prev || user.email || '');
+    if (user.phone) setContactPhone((prev) => prev || user.phone || '');
+  }, [user?.id, user?.name, user?.email, user?.phone]);
   const [schoolName, setSchoolName] = useState('');
   const [gradeLevel, setGradeLevel] = useState('Candidate / Private');
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([
@@ -288,8 +295,15 @@ export const HomeTuitionPage: React.FC = () => {
 
   const [applicantName, setApplicantName] = useState(user?.name || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
-  const [contactPhone, setContactPhone] = useState('');
+  const [contactPhone, setContactPhone] = useState(user?.phone || '');
   const [gender, setGender] = useState('male');
+
+  useEffect(() => {
+    if (!user) return;
+    setApplicantName((prev) => prev || user.name || '');
+    setContactEmail((prev) => prev || user.email || '');
+    if (user.phone) setContactPhone((prev) => prev || user.phone || '');
+  }, [user?.id, user?.name, user?.email, user?.phone]);
   const [teacherGenderPreference, setTeacherGenderPreference] = useState('none');
   const [region, setRegion] = useState<string>(GHANA_REGIONS[0]);
   const [location, setLocation] = useState('');
@@ -517,10 +531,17 @@ export const OnlineTuitionPage: React.FC = () => {
 
   const [applicantName, setApplicantName] = useState(user?.name || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
-  const [contactPhone, setContactPhone] = useState('');
+  const [contactPhone, setContactPhone] = useState(user?.phone || '');
   const [gender, setGender] = useState('');
   const [gradeLevel, setGradeLevel] = useState('');
   const [schoolName, setSchoolName] = useState('');
+
+  useEffect(() => {
+    if (!user) return;
+    setApplicantName((prev) => prev || user.name || '');
+    setContactEmail((prev) => prev || user.email || '');
+    if (user.phone) setContactPhone((prev) => prev || user.phone || '');
+  }, [user?.id, user?.name, user?.email, user?.phone]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
