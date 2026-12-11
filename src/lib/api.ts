@@ -1,4 +1,6 @@
 import type {
+  AdminNotification,
+  AdminRegistrationCentreData,
   AdmissionRequest,
   AdmissionStatus,
   AdmissionType,
@@ -32,6 +34,8 @@ import type {
   RoutineDay,
   RoutineSlot,
   ShsProgramme,
+  StudentAdmissionStatus,
+  SubmittedDocumentEntry,
   TeacherApplication,
   TeacherAssignedSubject,
   TeacherDashboardData,
@@ -144,6 +148,8 @@ export const api = {
     password: string;
     gradeLevel: string;
     shsProgramme?: ShsProgramme;
+    phone?: string;
+    parentContact?: string;
     role: 'student' | 'instructor';
     subjectSpecialization?: string;
     assignedSubjects?: TeacherAssignedSubject[];
@@ -177,8 +183,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  getInviteInfo: (email: string, token: string) =>
+    apiFetch<{
+      valid: boolean;
+      studentName: string;
+      studentCode?: string;
+      gradeLevel: string;
+      expiresAt: string;
+    }>(`/api/auth/invite-info?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`, {
+      cache: 'no-store',
+    }),
   getAdminPasswordResets: () =>
-    apiFetch<{ requests: PublicPasswordResetRequest[] }>('/api/admin/password-resets'),
+    apiFetch<{ requests: PublicPasswordResetRequest[] }>('/api/admin/password-resets', {
+      cache: 'no-store',
+    }),
   issuePasswordResetCode: (requestId: string) =>
     apiFetch<{ request: PublicPasswordResetRequest; recoveryCode: string; expiresAt: string }>(
       `/api/admin/password-resets/${encodeURIComponent(requestId)}/issue`,
@@ -238,7 +256,7 @@ export const api = {
       }
     ),
 
-  getEnrollments: () => apiFetch<{ enrollments: Enrollment[] }>('/api/enrollments'),
+  getEnrollments: () => apiFetch<{ enrollments: Enrollment[] }>('/api/enrollments', { cache: 'no-store' }),
   enrollInCourse: (courseId: string) =>
     apiFetch<{ enrollment: Enrollment }>('/api/enrollments', {
       method: 'POST',
@@ -347,8 +365,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getMyAdmissions: () => apiFetch<{ admissions: AdmissionRequest[] }>('/api/admissions/mine'),
-  getAllAdmissions: () => apiFetch<{ admissions: AdmissionRequest[] }>('/api/admissions'),
+  getMyAdmissions: () => apiFetch<{ admissions: AdmissionRequest[] }>('/api/admissions/mine', { cache: 'no-store' }),
+  getAllAdmissions: () => apiFetch<{ admissions: AdmissionRequest[] }>('/api/admissions', { cache: 'no-store' }),
   updateAdmission: (admissionId: string, status: AdmissionStatus, adminNote?: string) =>
     apiFetch<{ admission: AdmissionRequest }>(`/api/admissions/${encodeURIComponent(admissionId)}`, {
       method: 'PATCH',
@@ -382,7 +400,97 @@ export const api = {
       method: 'DELETE',
     }),
 
-  getAdminStudents: () => apiFetch<{ students: PublicUser[] }>('/api/admin/students'),
+  getAdminStudents: () => apiFetch<{ students: PublicUser[] }>('/api/admin/students', { cache: 'no-store' }),
+  getAdminRegistrationCentre: () =>
+    apiFetch<AdminRegistrationCentreData>('/api/admin/registration-centre', {
+      cache: 'no-store',
+    }),
+  createAdminStudent: (body: {
+    name: string;
+    email: string;
+    phone?: string;
+    parentContact?: string;
+    academicCategory?: string;
+    gradeLevel: string;
+    shsProgramme?: ShsProgramme;
+    academicYear?: string;
+    academicTerm?: string;
+    selectedCourseIds?: string[];
+    selectedSubjects?: string[];
+    tuitionPackageId?: string;
+    admissionStatus?: StudentAdmissionStatus;
+  }) =>
+    apiFetch<{
+      student: PublicUser;
+      studentCode: string;
+      invitation: {
+        inviteUrl: string;
+        activationCode: string;
+        expiresAt: string;
+        emailSent: boolean;
+      };
+    }>('/api/admin/students', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateAdminStudent: (
+    studentId: string,
+    body: {
+      name?: string;
+      phone?: string;
+      parentContact?: string;
+      academicCategory?: string;
+      gradeLevel?: string;
+      shsProgramme?: ShsProgramme;
+      academicYear?: string;
+      academicTerm?: string;
+      selectedCourseIds?: string[];
+      selectedSubjects?: string[];
+      tuitionPackageId?: string;
+      admissionStatus?: StudentAdmissionStatus;
+    }
+  ) =>
+    apiFetch<{ student: PublicUser }>(`/api/admin/students/${encodeURIComponent(studentId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  toggleStudentStatus: (studentId: string, body: { suspended: boolean; reason?: string }) =>
+    apiFetch<{ student: PublicUser }>(`/api/admin/students/${encodeURIComponent(studentId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  issueStudentInvitation: (studentId: string) =>
+    apiFetch<{
+      student: PublicUser;
+      invitation: {
+        inviteUrl: string;
+        activationCode: string;
+        expiresAt: string;
+        emailSent: boolean;
+      };
+    }>(`/api/admin/students/${encodeURIComponent(studentId)}/invite`, {
+      method: 'POST',
+    }),
+  uploadStudentDocument: (body: {
+    studentId: string;
+    category?: string;
+    originalName: string;
+    mimeType: string;
+    base64Data: string;
+  }) =>
+    apiFetch<{ document: SubmittedDocumentEntry }>('/api/admin/documents/student', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  markAdminNotificationRead: (notificationId: string) =>
+    apiFetch<{ notification: AdminNotification }>(
+      `/api/admin/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'POST' }
+    ),
+  markAllAdminNotificationsRead: () =>
+    apiFetch<{ ok: boolean; updatedCount: number }>('/api/admin/notifications/read-all', {
+      method: 'POST',
+    }),
   updateStudentSubjectAccess: (
     studentId: string,
     body: {
@@ -403,7 +511,7 @@ export const api = {
       body: JSON.stringify({ assignedSubjects }),
     }),
 
-  getMyPayments: () => apiFetch<{ payments: PaymentTransaction[] }>('/api/payments/mine'),
+  getMyPayments: () => apiFetch<{ payments: PaymentTransaction[] }>('/api/payments/mine', { cache: 'no-store' }),
   checkoutPackagePayment: (body: {
     packageId: string;
     paymentMethod: PaymentMethod;
@@ -416,7 +524,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getAdminPayments: () => apiFetch<{ payments: PaymentTransaction[] }>('/api/admin/payments'),
+  getAdminPayments: () => apiFetch<{ payments: PaymentTransaction[] }>('/api/admin/payments', { cache: 'no-store' }),
   approveAdminPayment: (paymentId: string, body?: { courseIds?: string[]; adminNote?: string }) =>
     apiFetch<{ payment: PaymentTransaction; student: PublicUser }>(
       `/api/admin/payments/${encodeURIComponent(paymentId)}/approve`,
@@ -446,7 +554,7 @@ export const api = {
       };
       students: PublicUser[];
       enrollments: Enrollment[];
-    }>('/api/admin/overview'),
+    }>('/api/admin/overview', { cache: 'no-store' }),
 
   getRoutine: (track?: string) =>
     apiFetch<{ routineSlots: RoutineSlot[] }>(
@@ -722,12 +830,13 @@ export const api = {
     filename: string
   ): Promise<void> => {
     const headers = new Headers();
+    headers.set('X-Requested-With', 'BHG-LMS');
     if (memoryToken) {
       headers.set('Authorization', `Bearer ${memoryToken}`);
     }
     const res = await fetch(
       `/api/classrooms/${encodeURIComponent(classroomId)}/materials/${encodeURIComponent(materialId)}/download`,
-      { headers }
+      { headers, credentials: 'include', cache: 'no-store' }
     );
     if (!res.ok) {
       let msg = `Download failed (${res.status})`;
@@ -815,7 +924,9 @@ export const api = {
     }),
 
   getMyTeacherApplication: () =>
-    apiFetch<{ user: PublicUser | null; application: TeacherApplication | null }>('/api/teacher-applications/mine'),
+    apiFetch<{ user: PublicUser | null; application: TeacherApplication | null }>('/api/teacher-applications/mine', {
+      cache: 'no-store',
+    }),
 
   respondTeacherApplicationInfo: (body: {
     applicantResponse: string;
@@ -831,12 +942,14 @@ export const api = {
     }),
 
   getAdminTeacherApplications: () =>
-    apiFetch<{ applications: TeacherApplication[]; teachers: PublicUser[] }>('/api/admin/teacher-applications'),
+    apiFetch<{ applications: TeacherApplication[]; teachers: PublicUser[] }>('/api/admin/teacher-applications', {
+      cache: 'no-store',
+    }),
 
   reviewTeacherApplication: (
     appId: string,
     body: {
-      action: 'verify_documents' | 'request_info' | 'approve' | 'reject';
+      action: 'verify_documents' | 'request_info' | 'approve' | 'reject' | 'mark_pending';
       documentsVerified?: boolean;
       infoRequestedNote?: string;
       adminNote?: string;
@@ -857,17 +970,17 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  downloadTeacherDocumentBlob: async (appId: string, docId: string, filename: string): Promise<void> => {
+  fetchProtectedDocumentBlob: async (downloadPath: string, inline = false): Promise<{ blob: Blob; contentType: string }> => {
     const headers = new Headers();
+    headers.set('X-Requested-With', 'BHG-LMS');
     if (memoryToken) {
       headers.set('Authorization', `Bearer ${memoryToken}`);
     }
-    const res = await fetch(
-      `/api/teacher-applications/${encodeURIComponent(appId)}/documents/${encodeURIComponent(docId)}`,
-      { headers }
-    );
+    const separator = downloadPath.includes('?') ? '&' : '?';
+    const url = inline ? `${downloadPath}${separator}inline=1` : downloadPath;
+    const res = await fetch(url, { headers, credentials: 'include', cache: 'no-store' });
     if (!res.ok) {
-      let msg = `Download failed (${res.status})`;
+      let msg = `Unable to open document (${res.status})`;
       try {
         const parsed = (await res.json()) as { error?: string };
         if (parsed?.error) msg = parsed.error;
@@ -877,6 +990,14 @@ export const api = {
       throw new Error(msg);
     }
     const blob = await res.blob();
+    return {
+      blob,
+      contentType: res.headers.get('content-type') || blob.type || 'application/octet-stream',
+    };
+  },
+
+  downloadProtectedDocument: async (downloadPath: string, filename: string): Promise<void> => {
+    const { blob } = await api.fetchProtectedDocumentBlob(downloadPath, false);
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = objectUrl;
@@ -885,6 +1006,13 @@ export const api = {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
+  },
+
+  downloadTeacherDocumentBlob: async (appId: string, docId: string, filename: string): Promise<void> => {
+    await api.downloadProtectedDocument(
+      `/api/teacher-applications/${encodeURIComponent(appId)}/documents/${encodeURIComponent(docId)}`,
+      filename
+    );
   },
 
   getTeacherDashboard: () => apiFetch<TeacherDashboardData>('/api/teacher/dashboard'),

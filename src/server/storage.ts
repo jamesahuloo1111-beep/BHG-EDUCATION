@@ -98,7 +98,7 @@ export async function runRemoteKvCommand<T = unknown>(
 }
 
 export async function savePersistedBlob(
-  namespace: 'teacher-docs' | 'classroom-materials',
+  namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
   storageFileName: string,
   buffer: Buffer
 ): Promise<boolean> {
@@ -114,7 +114,7 @@ export async function savePersistedBlob(
 }
 
 export async function loadPersistedBlob(
-  namespace: 'teacher-docs' | 'classroom-materials',
+  namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
   storageFileName: string
 ): Promise<Buffer | null> {
   const cfg = getRemoteKvConfig();
@@ -132,7 +132,7 @@ export async function loadPersistedBlob(
 }
 
 export async function deletePersistedBlob(
-  namespace: 'teacher-docs' | 'classroom-materials',
+  namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
   storageFileName: string
 ): Promise<void> {
   const cfg = getRemoteKvConfig();

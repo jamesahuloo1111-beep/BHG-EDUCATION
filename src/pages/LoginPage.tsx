@@ -38,6 +38,7 @@ export const LoginPage: React.FC = () => {
   const tabParam = searchParams.get('tab');
   const resetTokenParam = searchParams.get('resetToken') || '';
   const emailParam = searchParams.get('email') || '';
+  const isInviteParam = searchParams.get('invite') === '1';
 
   const navigate = useNavigate();
   const { user, sessionExpiredNotice, login, register, adminLogin, claimAdmin } = useAuth();
@@ -54,8 +55,14 @@ export const LoginPage: React.FC = () => {
   const [studentEmail, setStudentEmail] = useState('');
   const [studentPassword, setStudentPassword] = useState('');
   const [studentName, setStudentName] = useState('');
+  const [studentPhone, setStudentPhone] = useState('');
   const [studentGrade, setStudentGrade] = useState('JHS 3 / BECE');
   const [studentShsProgramme, setStudentShsProgramme] = useState<ShsProgramme>('Science');
+  const [inviteDetails, setInviteDetails] = useState<{
+    studentName: string;
+    studentCode?: string;
+    gradeLevel: string;
+  } | null>(null);
 
   // Teacher Sign-In & Registration
   const [teacherEmail, setTeacherEmail] = useState('');
@@ -99,6 +106,34 @@ export const LoginPage: React.FC = () => {
       if (emailParam) setRecoveryEmail(emailParam);
     }
   }, [tabParam, resetTokenParam, emailParam]);
+
+  useEffect(() => {
+    if (!isInviteParam || !resetTokenParam || !emailParam) {
+      setInviteDetails(null);
+      return;
+    }
+    let active = true;
+    api
+      .getInviteInfo(emailParam, resetTokenParam)
+      .then((res) => {
+        if (active && res.valid) {
+          setInviteDetails({
+            studentName: res.studentName,
+            studentCode: res.studentCode,
+            gradeLevel: res.gradeLevel,
+          });
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setInviteDetails(null);
+          setError(err instanceof Error ? err.message : 'Invitation link is invalid or expired.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [isInviteParam, resetTokenParam, emailParam]);
 
   useEffect(() => {
     let active = true;
@@ -170,12 +205,14 @@ export const LoginPage: React.FC = () => {
     setNewPassword('');
     setConfirmNewPassword('');
     setError('');
-    if (resetTokenParam) {
+    if (resetTokenParam || isInviteParam) {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('resetToken');
       nextParams.delete('email');
+      nextParams.delete('invite');
       setSearchParams(nextParams, { replace: true });
     }
+    setInviteDetails(null);
   };
 
   const handleRequestRecovery = async (e: React.FormEvent) => {
@@ -256,6 +293,7 @@ export const LoginPage: React.FC = () => {
           email: studentEmail,
           password: studentPassword,
           gradeLevel: studentGrade,
+          phone: studentPhone.trim() || undefined,
           shsProgramme: track === 'SHS / WASSCE' ? studentShsProgramme : undefined,
           role: 'student',
         });
@@ -377,13 +415,18 @@ export const LoginPage: React.FC = () => {
 
   const renderRecoveryPanel = (portalRole: 'student' | 'instructor') => {
     const portalLabel = portalRole === 'instructor' ? 'Teachers Portal' : 'Student Portal';
+    const isInviteActivation = portalRole === 'student' && (isInviteParam || Boolean(inviteDetails));
     return (
       <div className="space-y-5">
         <div className="flex items-center justify-between gap-3 border-b border-brand-navy/10 pb-3">
           <div>
-            <h2 className="font-serif text-xl font-bold text-brand-navy">Reset {portalLabel} Password</h2>
+            <h2 className="font-serif text-xl font-bold text-brand-navy">
+              {isInviteActivation ? 'Activate Your B.H.G Student Account' : `Reset ${portalLabel} Password`}
+            </h2>
             <p className="text-xs text-brand-navy/60">
-              Recover your account with your registered email address.
+              {isInviteActivation
+                ? 'Set your private password to sign in to the B.H.G Student Portal.'
+                : 'Recover your account with your registered email address.'}
             </p>
           </div>
           <button
@@ -394,6 +437,19 @@ export const LoginPage: React.FC = () => {
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign In
           </button>
         </div>
+
+        {inviteDetails && (
+          <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-gold/40 text-xs text-brand-navy space-y-1">
+            <p className="font-semibold text-brand-navy">
+              Welcome, {inviteDetails.studentName}
+              {inviteDetails.studentCode ? ` · ${inviteDetails.studentCode}` : ''}
+            </p>
+            <p className="text-brand-navy/70">
+              Enrolled Level: {inviteDetails.gradeLevel}. Create a secure password below to complete your account
+              activation.
+            </p>
+          </div>
+        )}
 
         {recoveryStep === 'request' ? (
           <form onSubmit={handleRequestRecovery} className="space-y-4">
@@ -431,7 +487,7 @@ export const LoginPage: React.FC = () => {
                 }}
                 className="text-xs font-semibold text-brand-navy/75 hover:text-brand-gold underline"
               >
-                I already have a 6-digit recovery code
+                I already have a 6-digit recovery or activation code
               </button>
             </div>
           </form>
@@ -453,7 +509,9 @@ export const LoginPage: React.FC = () => {
               <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 text-xs text-emerald-900">
                 <span className="flex items-center gap-2 font-medium">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                  Email reset link verified. Choose your new password below.
+                  {isInviteActivation
+                    ? 'Invitation link verified. Set your student password below.'
+                    : 'Email reset link verified. Choose your new password below.'}
                 </span>
                 <button
                   type="button"
@@ -465,7 +523,9 @@ export const LoginPage: React.FC = () => {
               </div>
             ) : (
               <label className="block space-y-1.5">
-                <span className="text-xs font-semibold text-brand-navy">6-Digit Recovery Code</span>
+                <span className="text-xs font-semibold text-brand-navy">
+                  {isInviteActivation ? '6-Digit Activation Code' : '6-Digit Recovery Code'}
+                </span>
                 <input
                   required
                   type="text"
@@ -512,7 +572,11 @@ export const LoginPage: React.FC = () => {
               className="w-full min-h-[44px] bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
             >
               <KeyRound className="w-4 h-4" />
-              {recoveryLoading ? 'Updating Password...' : 'Reset Password'}
+              {recoveryLoading
+                ? 'Updating Password...'
+                : isInviteActivation
+                  ? 'Activate Account & Set Password'
+                  : 'Reset Password'}
             </button>
 
             <div className="text-center pt-1">
@@ -684,6 +748,16 @@ export const LoginPage: React.FC = () => {
                           </select>
                         </label>
                       )}
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">Phone / WhatsApp Number (Optional)</span>
+                        <input
+                          type="tel"
+                          value={studentPhone}
+                          onChange={(e) => setStudentPhone(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                          placeholder="e.g. 024 000 0000"
+                        />
+                      </label>
                     </>
                   )}
 

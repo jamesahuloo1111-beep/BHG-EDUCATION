@@ -7,7 +7,7 @@ import { Type } from '@google/genai';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
-  flushPendingDbWrites,
+  flushPendingDbWritesStrict,
   getDb,
   getStorageDiagnostics,
   hashPassword,
@@ -15,6 +15,8 @@ import {
   isRemoteStorageConfigured,
   isSessionSecretConfiguredViaEnv,
   isSessionSecretShared,
+  pushAdminNotification,
+  recordAdminAuditLog,
   resolveWritableDataDir,
   safeCompareStrings,
   sanitizeText,
@@ -31,6 +33,7 @@ import {
 import { getGeminiClient } from './src/server/gemini.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './src/server/mailer.ts';
 import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
+import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationRoutes.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
@@ -483,6 +486,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   }
 
   app.use('/api/admin/ai-classroom-voice', express.json({ limit: '8mb' }));
+  app.use('/api/admin/documents', express.json({ limit: '16mb' }));
   app.use('/api/classrooms', express.json({ limit: '10mb' }));
   app.use('/api/teacher-applications', express.json({ limit: '16mb' }));
   app.use('/api/teacher/ai-generate-questions', express.json({ limit: '24mb' }));
@@ -490,9 +494,24 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
   let initialRemoteHydrationDone = false;
 
-  // Serverless-safe remote DB hydration & flush middleware for /api/*
+  // Serverless-safe remote DB hydration, no-store cache headers, & strict flush middleware for /api/*
   app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const isNoStoreRoute =
+        req.path.startsWith('/admin/') ||
+        req.path.startsWith('/auth/') ||
+        req.path === '/admissions' ||
+        req.path.startsWith('/admissions/') ||
+        req.path.startsWith('/payments/') ||
+        req.path === '/teacher-applications' ||
+        req.path.startsWith('/teacher-applications/') ||
+        req.path.startsWith('/documents/') ||
+        req.path === '/enrollments' ||
+        req.path === '/reminders';
+      if (isNoStoreRoute) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      }
+
       if (isRemoteStorageConfigured()) {
         const isSignalRelay = /^\/classrooms\/[^/]+\/signal\//.test(req.path);
         const isMutation =
@@ -504,6 +523,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
             req.path === '/auth/admin-login' ||
             req.path === '/auth/claim-admin' ||
             req.path === '/auth/me' ||
+            req.path === '/auth/invite-info' ||
             req.path === '/classrooms' ||
             req.path.startsWith('/classrooms/') ||
             req.path === '/reminders' ||
@@ -511,20 +531,41 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
             req.path === '/admissions' ||
             req.path === '/admissions/mine' ||
             req.path.startsWith('/payments/') ||
+            req.path === '/teacher-applications' ||
+            req.path.startsWith('/teacher-applications/') ||
+            req.path.startsWith('/documents/') ||
             req.path.startsWith('/admin/'));
         const forceRefresh = !initialRemoteHydrationDone || isMutation || isFreshReadRoute;
-        // Force fresh read on first invocation, auth/classroom/admin reads, and before mutations so concurrent serverless instances stay consistent
+        // Force fresh read on first invocation, auth/classroom/admin/submission reads, and before mutations so concurrent serverless instances stay consistent
         await hydrateDbFromRemote(forceRefresh);
         initialRemoteHydrationDone = true;
 
         if (isMutation) {
           const origJson = res.json.bind(res);
           res.json = ((body: unknown) => {
-            flushPendingDbWrites()
-              .catch(() => {})
-              .finally(() => {
+            flushPendingDbWritesStrict()
+              .then((result) => {
+                if (res.headersSent) return;
+                if (!result.ok && res.statusCode < 400) {
+                  console.error('[BHG-API] Blocking misleading success response because remote DB write failed:', result.error);
+                  res.status(503);
+                  origJson({
+                    error: 'Unable to persist your submission to the production database right now. Please try again.',
+                  });
+                  return;
+                }
+                origJson(body);
+              })
+              .catch(() => {
                 if (!res.headersSent) {
-                  origJson(body);
+                  if (res.statusCode < 400) {
+                    res.status(503);
+                    origJson({
+                      error: 'Unable to verify database save right now. Please try again.',
+                    });
+                  } else {
+                    origJson(body);
+                  }
                 }
               });
             return res;
@@ -706,7 +747,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
 
     const db = getDb();
-    if (db.users.some((u) => u.email === email)) {
+    if (
+      db.users.some((u) => u.email.toLowerCase() === email) ||
+      (db.adminConfig?.claimedEmail && db.adminConfig.claimedEmail.toLowerCase() === email)
+    ) {
       res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
       return;
     }
@@ -726,18 +770,31 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     const nowIso = new Date().toISOString();
     const newUserId = `usr_${crypto.randomUUID()}`;
     const applicationId = requestedRole === 'instructor' ? `tapp_${crypto.randomUUID()}` : undefined;
+    const studentPhone = sanitizeText(req.body?.phone, 40) || undefined;
+    const parentContact = sanitizeText(req.body?.parentContact, 100) || undefined;
+    const studentCode =
+      requestedRole === 'student'
+        ? `BHG-STU-${new Date().getFullYear()}-${crypto.randomInt(1000, 9999)}`
+        : undefined;
 
     const newUser = {
       id: newUserId,
+      studentCode,
       name,
       email,
       role: requestedRole,
       gradeLevel: requestedRole === 'instructor' ? 'Faculty Tutor' : gradeLevel,
+      academicCategory: requestedRole === 'student' ? resolvedTrack : undefined,
       shsProgramme:
         requestedRole === 'student' && resolvedTrack === 'SHS / WASSCE' ? shsProgramme || 'Science' : undefined,
       subjectSpecialization: derivedSpec,
       assignedSubjects: requestedRole === 'instructor' && sanitizedSubjects.length > 0 ? sanitizedSubjects : undefined,
       teacherStatus: requestedRole === 'instructor' ? ('Pending Verification' as TeacherVerificationStatus) : undefined,
+      admissionStatus: requestedRole === 'student' ? ('enrolled' as const) : undefined,
+      registrationSource: requestedRole === 'instructor' ? ('teacher_application' as const) : ('public_signup' as const),
+      invitationStatus: 'activated' as const,
+      phone: studentPhone,
+      parentContact,
       isSuspended: false,
       teacherApplicationId: applicationId,
       grantedCourseIds: [],
@@ -756,7 +813,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         userId: newUserId,
         fullName: name,
         email,
-        phone: sanitizeText(req.body?.phone, 40) || 'Not provided yet',
+        phone: studentPhone || 'Not provided yet',
         location: sanitizeText(req.body?.location, 120) || 'Ghana',
         schoolOrInstitution: sanitizeText(req.body?.schoolOrInstitution, 140) || 'Not specified yet',
         educationalLevels: levels.length > 0 ? levels : ['JHS / BECE'],
@@ -769,6 +826,26 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         documentsVerified: false,
         createdAt: nowIso,
         updatedAt: nowIso,
+      });
+
+      pushAdminNotification(db, {
+        type: 'teacher_applied',
+        title: 'New Teacher Registration Submitted',
+        message: `${name} (${email}) registered for faculty verification (${derivedSpec || 'General Studies'}).`,
+        targetType: 'teacher',
+        targetId: applicationId,
+        applicantName: name,
+        applicantEmail: email,
+      });
+    } else {
+      pushAdminNotification(db, {
+        type: 'student_registered',
+        title: 'New Student Registered',
+        message: `${name} (${email}) created a B.H.G Student account for ${gradeLevel}.`,
+        targetType: 'student',
+        targetId: newUserId,
+        applicantName: name,
+        applicantEmail: email,
       });
     }
 
@@ -796,9 +873,23 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
 
     const db = getDb();
-    const user = db.users.find((u) => u.email === email);
+    const user = db.users.find((u) => u.email.toLowerCase() === email);
+    if (user?.requiresPasswordSetup) {
+      res.status(403).json({
+        error:
+          'Your account was created by B.H.G Administration and needs password setup first. Open your invitation link or click Forgot Password and enter your 6-digit activation code.',
+      });
+      return;
+    }
     if (!user || !verifyPassword(password, user.passwordHash, user.salt)) {
       res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (user.role === 'student' && user.isSuspended) {
+      res.status(403).json({
+        error: user.suspensionReason || 'Your student account is currently suspended. Please contact B.H.G Administration.',
+      });
       return;
     }
 
@@ -1162,6 +1253,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     const { hash, salt } = hashPassword(newPassword);
     user.passwordHash = hash;
     user.salt = salt;
+    const wasInvite = Boolean(user.requiresPasswordSetup || record.purpose === 'student_invite');
+    if (wasInvite) {
+      user.requiresPasswordSetup = false;
+      user.invitationStatus = 'activated';
+      user.activatedAt = new Date().toISOString();
+    }
 
     for (const r of db.passwordResets) {
       if (r.userId === user.id && !r.used) {
@@ -1173,7 +1270,9 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     res.json({
       ok: true,
       role: user.role === 'instructor' ? 'instructor' : 'student',
-      message: 'Your password has been reset successfully. You can now sign in with your new password.',
+      message: wasInvite
+        ? 'Your B.H.G student account is now activated. Sign in with your email and new password.'
+        : 'Your password has been reset successfully. You can now sign in with your new password.',
     });
   });
 
@@ -2244,6 +2343,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const db = getDb();
     db.admissions.unshift(record);
+    pushAdminNotification(db, {
+      type: 'admission_submitted',
+      title: `New ${type === 'bece' ? 'BECE' : type === 'home-tuition' ? 'Home Tuition' : 'Online Tuition'} Application`,
+      message: `${applicantName} submitted application ${referenceCode}${record.gradeLevel ? ` (${record.gradeLevel})` : ''}.`,
+      targetType: 'admission',
+      targetId: record.id,
+      applicantName,
+      applicantEmail: record.contactEmail,
+    });
     saveDb(db);
     res.status(201).json({ admission: record });
   });
@@ -2261,7 +2369,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     res.json({ admissions: db.admissions });
   });
 
-  app.patch('/api/admissions/:admissionId', requireAdmin, (req, res) => {
+  app.patch('/api/admissions/:admissionId', requireAdmin, (req: AuthenticatedRequest, res) => {
     const statusRaw = sanitizeText(req.body?.status, 30);
     const validStatuses: AdmissionStatus[] = ['pending_review', 'approved', 'tutor_assigned', 'enrolled'];
     if (!validStatuses.includes(statusRaw as AdmissionStatus)) {
@@ -2281,6 +2389,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       record.adminNote = sanitizeText(req.body.adminNote, 400);
     }
     record.updatedAt = new Date().toISOString();
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: 'update_admission_status',
+      targetType: 'admission',
+      targetId: record.id,
+      targetLabel: `${record.applicantName} (${record.referenceCode})`,
+      details: `Status set to ${statusRaw}${record.adminNote ? ` · ${record.adminNote}` : ''}`,
+    });
     saveDb(db);
     res.json({ admission: record });
   });
@@ -2485,6 +2602,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       };
     }
 
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: action === 'grant' ? 'grant_subject_access' : 'revoke_subject_access',
+      targetType: 'student',
+      targetId: student.id,
+      targetLabel: `${student.name} (${student.email})`,
+      details: `${course.title}${paymentReference ? ` · Ref: ${paymentReference}` : ''}`,
+    });
+
     saveDb(db);
     res.json({ student: toPublicUser(student) });
   });
@@ -2648,7 +2775,25 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       };
     }
 
+    user.tuitionPackageId = pkg.id;
+    user.tuitionPackageName = pkg.name;
+    if (!Array.isArray(user.selectedCourseIds) || user.selectedCourseIds.length === 0) {
+      user.selectedCourseIds = courseIds;
+    }
+    if (!user.phone && payerPhone) {
+      user.phone = payerPhone;
+    }
+
     db.payments.unshift(payment);
+    pushAdminNotification(db, {
+      type: 'package_requested',
+      title: 'Tuition Package Payment Submitted',
+      message: `${user.name} submitted ${pkg.name} (GHS ${pkg.priceGhs} via ${paymentMethod}, Ref ${transactionRef}).`,
+      targetType: 'payment',
+      targetId: payment.id,
+      applicantName: user.name,
+      applicantEmail: user.email,
+    });
     saveDb(db);
     res.status(201).json({ payment, user: toPublicUser(user) });
   });
@@ -2738,6 +2883,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       }
     }
 
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: 'approve_tuition_payment',
+      targetType: 'payment',
+      targetId: payment.id,
+      targetLabel: `${payment.userName} (${payment.transactionRef})`,
+      details: `${payment.packageName} · Unlocked ${targetCourseIds.length} course(s)`,
+    });
+
     saveDb(db);
     res.json({ payment, student: toPublicUser(student) });
   });
@@ -2768,6 +2923,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         }
       }
     }
+
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: 'reject_tuition_payment',
+      targetType: 'payment',
+      targetId: payment.id,
+      targetLabel: `${payment.userName} (${payment.transactionRef})`,
+      details: adminNote,
+    });
 
     saveDb(db);
     res.json({ payment });
@@ -2976,7 +3141,20 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       const storageFileName = `${docId}.${ext}`;
       const targetPath = resolveSafeDocPath(storageFileName);
       fs.writeFileSync(targetPath, buf);
-      await savePersistedBlob('teacher-docs', storageFileName, buf);
+      if (isRemoteStorageConfigured()) {
+        const persisted = await savePersistedBlob('teacher-docs', storageFileName, buf);
+        if (!persisted) {
+          try {
+            fs.unlinkSync(targetPath);
+          } catch {
+            // ignore cleanup failure
+          }
+          return {
+            docs: [],
+            error: `Unable to save "${originalName}" to persistent cloud storage. Please try again.`,
+          };
+        }
+      }
 
       saved.push({
         id: docId,
@@ -3126,6 +3304,28 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     db.users.push(newUser);
     db.teacherApplications.unshift(application);
+    pushAdminNotification(db, {
+      type: 'teacher_applied',
+      title: 'New Teacher Application Submitted',
+      message: `${fullName} applied to teach ${derivedSpec} (${docResult.docs.length} supporting document${
+        docResult.docs.length === 1 ? '' : 's'
+      }).`,
+      targetType: 'teacher',
+      targetId: applicationId,
+      applicantName: fullName,
+      applicantEmail: email,
+    });
+    if (docResult.docs.length > 0) {
+      pushAdminNotification(db, {
+        type: 'document_submitted',
+        title: 'Teacher Credentials Uploaded',
+        message: `${fullName} uploaded ${docResult.docs.map((d) => d.originalName).join(', ')}.`,
+        targetType: 'document',
+        targetId: docResult.docs[0].id,
+        applicantName: fullName,
+        applicantEmail: email,
+      });
+    }
     saveDb(db);
 
     const pubUser = enrichPublicUser(newUser, db.courses);
@@ -3196,6 +3396,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
     if (docResult.docs.length > 0) {
       appRecord.documents.push(...docResult.docs);
+      pushAdminNotification(db, {
+        type: 'document_submitted',
+        title: 'Additional Teacher Documents Submitted',
+        message: `${appRecord.fullName} uploaded ${docResult.docs.length} additional document(s) for ${appRecord.referenceCode}.`,
+        targetType: 'document',
+        targetId: docResult.docs[0].id,
+        applicantName: appRecord.fullName,
+        applicantEmail: appRecord.email,
+      });
     }
     appRecord.updatedAt = new Date().toISOString();
     saveDb(db);
@@ -3229,9 +3438,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     try {
       const safePath = resolveSafeDocPath(doc.storageFileName);
       const safeFileName = doc.originalName.replace(/["\\\r\n]/g, '_');
+      const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
       res.setHeader('Content-Type', doc.mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+      res.setHeader('Content-Disposition', `${disposition}; filename="${safeFileName}"`);
 
       if (fs.existsSync(safePath)) {
         res.sendFile(safePath);
@@ -3271,8 +3481,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
   app.patch('/api/admin/teacher-applications/:appId', requireAdmin, (req: AuthenticatedRequest, res) => {
     const action = sanitizeText(req.body?.action, 30);
-    if (!['verify_documents', 'request_info', 'approve', 'reject'].includes(action)) {
-      res.status(400).json({ error: 'Valid action (verify_documents, request_info, approve, reject) is required.' });
+    if (!['verify_documents', 'request_info', 'approve', 'reject', 'mark_pending'].includes(action)) {
+      res.status(400).json({
+        error: 'Valid action (verify_documents, request_info, approve, reject, mark_pending) is required.',
+      });
       return;
     }
 
@@ -3301,6 +3513,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       appRecord.reviewedBy = req.authUser!.name;
       appRecord.reviewedAt = nowIso;
       appRecord.updatedAt = nowIso;
+      recordAdminAuditLog(db, {
+        adminUserId: req.authUser!.userId,
+        adminName: req.authUser!.name,
+        action: nextVerified ? 'verify_teacher_documents' : 'unverify_teacher_documents',
+        targetType: 'teacher',
+        targetId: appRecord.id,
+        targetLabel: `${appRecord.fullName} (${appRecord.email})`,
+        details: adminNote || undefined,
+      });
       saveDb(db);
       res.json({
         application: toPublicTeacherApplication(appRecord),
@@ -3321,6 +3542,39 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       appRecord.reviewedAt = nowIso;
       appRecord.updatedAt = nowIso;
       teacher.teacherStatus = 'Pending Verification';
+      recordAdminAuditLog(db, {
+        adminUserId: req.authUser!.userId,
+        adminName: req.authUser!.name,
+        action: 'request_teacher_info',
+        targetType: 'teacher',
+        targetId: appRecord.id,
+        targetLabel: `${appRecord.fullName} (${appRecord.email})`,
+        details: infoRequestedNote,
+      });
+      saveDb(db);
+      res.json({
+        application: toPublicTeacherApplication(appRecord),
+        teacher: enrichPublicUser(teacher, db.courses),
+      });
+      return;
+    }
+
+    if (action === 'mark_pending') {
+      appRecord.status = 'Pending Verification';
+      if (adminNote) appRecord.adminNote = adminNote;
+      appRecord.reviewedBy = req.authUser!.name;
+      appRecord.reviewedAt = nowIso;
+      appRecord.updatedAt = nowIso;
+      teacher.teacherStatus = 'Pending Verification';
+      recordAdminAuditLog(db, {
+        adminUserId: req.authUser!.userId,
+        adminName: req.authUser!.name,
+        action: 'mark_teacher_pending',
+        targetType: 'teacher',
+        targetId: appRecord.id,
+        targetLabel: `${appRecord.fullName} (${appRecord.email})`,
+        details: adminNote || 'Returned to Pending Verification',
+      });
       saveDb(db);
       res.json({
         application: toPublicTeacherApplication(appRecord),
@@ -3361,6 +3615,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       teacher.qualifications = appRecord.qualifications;
       teacher.phone = appRecord.phone;
 
+      recordAdminAuditLog(db, {
+        adminUserId: req.authUser!.userId,
+        adminName: req.authUser!.name,
+        action: 'approve_teacher_application',
+        targetType: 'teacher',
+        targetId: appRecord.id,
+        targetLabel: `${appRecord.fullName} (${appRecord.email})`,
+        details: `Assigned subjects: ${teacher.subjectSpecialization}`,
+      });
+
       saveDb(db);
       res.json({
         application: toPublicTeacherApplication(appRecord),
@@ -3377,6 +3641,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     appRecord.updatedAt = nowIso;
     teacher.teacherStatus = 'Rejected';
     teacher.isSuspended = false;
+
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: 'reject_teacher_application',
+      targetType: 'teacher',
+      targetId: appRecord.id,
+      targetLabel: `${appRecord.fullName} (${appRecord.email})`,
+      details: appRecord.adminNote,
+    });
 
     saveDb(db);
     res.json({
@@ -3410,6 +3684,16 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       }
     }
 
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: suspended ? 'suspend_teacher_account' : 'activate_teacher_account',
+      targetType: 'teacher',
+      targetId: teacher.id,
+      targetLabel: `${teacher.name} (${teacher.email})`,
+      details: suspended ? teacher.suspensionReason : 'Account reinstated',
+    });
+
     saveDb(db);
     res.json({ teacher: enrichPublicUser(teacher, db.courses) });
   });
@@ -3436,6 +3720,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         appRecord.updatedAt = new Date().toISOString();
       }
     }
+    recordAdminAuditLog(db, {
+      adminUserId: req.authUser!.userId,
+      adminName: req.authUser!.name,
+      action: 'assign_teacher_subjects',
+      targetType: 'teacher',
+      targetId: teacher.id,
+      targetLabel: `${teacher.name} (${teacher.email})`,
+      details: teacher.subjectSpecialization || `${assignedSubjects.length} subject(s)`,
+    });
     saveDb(db);
     res.json({ teacher: enrichPublicUser(teacher, db.courses) });
   });
@@ -4006,6 +4299,17 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       students,
       enrollments: db.enrollments,
     });
+  });
+
+  // --- Admin Registration & Applications Centre, Direct Enrollment, Documents & Notifications ---
+  registerAdminRegistrationRoutes(app, {
+    requireAuth,
+    requireAdmin,
+    enrichPublicUser,
+    toPublicTeacherApplication,
+    resolvePublicBaseUrl,
+    hashRecoverySecret,
+    isValidEmail,
   });
 
   app.use('/api', (_req, res) => {

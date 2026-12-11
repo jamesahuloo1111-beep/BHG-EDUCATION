@@ -126,20 +126,37 @@ export interface TeacherApplication {
   updatedAt: string;
 }
 
+export type StudentAdmissionStatus = 'pending_review' | 'approved' | 'enrolled' | 'waitlisted' | 'suspended';
+
 export interface PublicUser {
   id: string;
+  studentCode?: string;
   name: string;
   email: string;
   role: UserRole;
   gradeLevel: string;
+  academicCategory?: string;
+  academicYear?: string;
+  academicTerm?: string;
   shsProgramme?: ShsProgramme;
   subjectSpecialization?: string;
   assignedSubjects?: TeacherAssignedSubject[];
+  selectedSubjects?: string[];
+  selectedCourseIds?: string[];
+  tuitionPackageId?: string;
+  tuitionPackageName?: string;
+  admissionStatus?: StudentAdmissionStatus;
+  registrationSource?: 'public_signup' | 'admin_manual' | 'teacher_application';
+  requiresPasswordSetup?: boolean;
+  invitationStatus?: 'none' | 'invited' | 'activated';
+  invitedAt?: string;
+  activatedAt?: string;
   teacherStatus?: TeacherVerificationStatus;
   isSuspended?: boolean;
   suspensionReason?: string;
   teacherApplicationId?: string;
   phone?: string;
+  parentContact?: string;
   schoolOrInstitution?: string;
   qualifications?: string;
   grantedCourseIds: string[];
@@ -549,4 +566,105 @@ export interface PublicPasswordResetRequest {
   expiresAt: string;
   createdAt: string;
   issuedByName?: string;
+}
+
+export type AdminNotificationType =
+  | 'student_registered'
+  | 'teacher_applied'
+  | 'document_submitted'
+  | 'package_requested'
+  | 'admission_submitted'
+  | 'student_manual_enrolled';
+
+export interface AdminNotification {
+  id: string;
+  type: AdminNotificationType;
+  title: string;
+  message: string;
+  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document';
+  targetId: string;
+  applicantName?: string;
+  applicantEmail?: string;
+  reviewed: boolean;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  createdAt: string;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  adminUserId: string;
+  adminName: string;
+  action: string;
+  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document' | 'system';
+  targetId: string;
+  targetLabel: string;
+  details?: string;
+  createdAt: string;
+}
+
+export interface SubmittedDocumentEntry {
+  id: string;
+  ownerType: 'teacher' | 'student';
+  ownerUserId?: string;
+  applicationId?: string;
+  applicantName: string;
+  applicantEmail: string;
+  originalName: string;
+  mimeType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  sizeBytes: number;
+  uploadedAt: string;
+  verified?: boolean;
+  category?: string;
+  downloadPath: string;
+}
+
+export interface RegisteredEmailEntry {
+  id: string;
+  email: string;
+  name: string;
+  accountType: 'Student' | 'Teacher' | 'Administrator' | 'Applicant';
+  status: string;
+  registeredAt: string;
+  userId?: string;
+  phone?: string;
+  gradeOrRole?: string;
+}
+
+export interface AdminDashboardSummary {
+  totalRegisteredStudents: number;
+  totalRegisteredTeachers: number;
+  pendingStudentApplications: number;
+  pendingTeacherApplications: number;
+  verifiedTeachers: number;
+  totalRegisteredEmails: number;
+  pendingPackageRequests: number;
+  recentSubmissionsCount: number;
+  unreadNotificationsCount: number;
+}
+
+export interface RecentRegistrationItem {
+  id: string;
+  kind: 'student_account' | 'teacher_application' | 'student_admission' | 'package_request';
+  name: string;
+  email: string;
+  detail: string;
+  status: string;
+  createdAt: string;
+  targetId: string;
+}
+
+export interface AdminRegistrationCentreData {
+  summary: AdminDashboardSummary;
+  students: PublicUser[];
+  admissions: AdmissionRequest[];
+  teacherApplications: TeacherApplication[];
+  teachers: PublicUser[];
+  payments: PaymentTransaction[];
+  enrollments: Enrollment[];
+  documents: SubmittedDocumentEntry[];
+  emails: RegisteredEmailEntry[];
+  recentRegistrations: RecentRegistrationItem[];
+  notifications: AdminNotification[];
+  auditLogs: AdminAuditLog[];
 }

@@ -26,6 +26,7 @@ import {
   Play,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
@@ -34,9 +35,11 @@ import {
   Square,
   Trash2,
   UserCheck,
+  UserPlus,
   Users,
   Video,
   Volume2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -61,7 +64,15 @@ import {
   formatReminderLeadLabel,
   getTodayGhanaDate,
 } from '../lib/time';
+import {
+  AdminSummaryAndNotifications,
+  type RegistrationSubTab,
+} from '../components/admin/AdminSummaryAndNotifications';
+import { DirectStudentEnrollModal } from '../components/admin/DirectStudentEnrollModal';
+import { RegistrationCentrePanel } from '../components/admin/RegistrationCentrePanel';
+import { StudentProfileDrawer } from '../components/admin/StudentProfileDrawer';
 import type {
+  AdminRegistrationCentreData,
   AdmissionRequest,
   AdmissionStatus,
   AssignmentSubmission,
@@ -78,17 +89,20 @@ import type {
   PaymentTransaction,
   PublicPasswordResetRequest,
   PublicUser,
+  RecentRegistrationItem,
   ReminderLeadMinutes,
   RoutineActivityType,
   RoutineDay,
   RoutineSlot,
   ShsProgramme,
+  SubmittedDocumentEntry,
   TeacherApplication,
   TeacherAssignedSubject,
   VirtualClassroom,
 } from '../types/lms';
 
 type ConsoleTab =
+  | 'registration_centre'
   | 'access'
   | 'directory'
   | 'teacher_apps'
@@ -107,12 +121,24 @@ export const AdminConsolePage: React.FC = () => {
   const [tab, setTab] = useState<ConsoleTab>(() => {
     const requestedTab = searchParams.get('tab') as ConsoleTab | null;
     const allowedTabs: ConsoleTab[] = isAdmin
-      ? ['access', 'directory', 'teacher_apps', 'classrooms', 'courses', 'live', 'routine', 'exams', 'admissions', 'grading']
+      ? [
+          'registration_centre',
+          'access',
+          'directory',
+          'teacher_apps',
+          'classrooms',
+          'courses',
+          'live',
+          'routine',
+          'exams',
+          'admissions',
+          'grading',
+        ]
       : ['courses', 'live', 'routine', 'grading'];
     if (requestedTab && allowedTabs.includes(requestedTab)) {
       return requestedTab;
     }
-    return isAdmin ? 'access' : 'courses';
+    return isAdmin ? 'registration_centre' : 'courses';
   });
   const [courses, setCourses] = useState<Course[]>([]);
   const [sessions, setSessions] = useState<LiveSession[]>([]);
@@ -295,29 +321,26 @@ export const AdminConsolePage: React.FC = () => {
   const [directorySearch, setDirectorySearch] = useState('');
   const [directorySectionFilter, setDirectorySectionFilter] = useState<'both' | 'teachers' | 'students'>('both');
 
+  // Admin Registration & Applications Centre State
+  const [registrationCentre, setRegistrationCentre] = useState<AdminRegistrationCentreData | null>(null);
+  const [regSubTab, setRegSubTab] = useState<RegistrationSubTab>('students');
+  const [showDirectEnrollModal, setShowDirectEnrollModal] = useState(false);
+  const [activeStudentId, setActiveStudentId] = useState<string | null>(null);
+  const [refreshingConsole, setRefreshingConsole] = useState(false);
+  const [drawerPreviewDoc, setDrawerPreviewDoc] = useState<{
+    entry: SubmittedDocumentEntry;
+    objectUrl: string;
+    contentType: string;
+  } | null>(null);
+
   const isStaff = user?.role === 'admin' || user?.role === 'instructor';
   const isVerifiedAccess =
     isAdmin || (user?.role === 'instructor' && user?.teacherStatus === 'Verified' && !user?.isSuspended);
 
   const loadAll = async () => {
+    setRefreshingConsole(true);
     try {
-      const [
-        cRes,
-        lRes,
-        aRes,
-        asgRes,
-        ovRes,
-        exRes,
-        rtnRes,
-        remRes,
-        mStatRes,
-        clsRes,
-        monRes,
-        stRes,
-        payRes,
-        tAppRes,
-        pwRes,
-      ] = await Promise.all([
+      const settled = await Promise.allSettled([
         api.getCourses(),
         api.getLiveSessions(),
         user?.role === 'admin'
@@ -330,53 +353,103 @@ export const AdminConsolePage: React.FC = () => {
         api.getExamDates(),
         api.getRoutine(),
         api.getReminders(),
-        api.getClassroomMediaStatus().catch(() => null),
-        api.getVirtualClassrooms().catch(() => ({ classrooms: [] as VirtualClassroom[] })),
-        user?.role === 'admin' ? api.getAdminClassroomsMonitor().catch(() => null) : Promise.resolve(null),
+        api.getClassroomMediaStatus(),
+        api.getVirtualClassrooms(),
+        user?.role === 'admin' ? api.getAdminClassroomsMonitor() : Promise.resolve(null),
         user?.role === 'admin' ? api.getAdminStudents() : Promise.resolve({ students: [] as PublicUser[] }),
         user?.role === 'admin' ? api.getAdminPayments() : Promise.resolve({ payments: [] as PaymentTransaction[] }),
         user?.role === 'admin'
           ? api.getAdminTeacherApplications()
           : Promise.resolve({ applications: [] as TeacherApplication[], teachers: [] as PublicUser[] }),
         user?.role === 'admin'
-          ? api.getAdminPasswordResets().catch(() => ({ requests: [] as PublicPasswordResetRequest[] }))
+          ? api.getAdminPasswordResets()
           : Promise.resolve({ requests: [] as PublicPasswordResetRequest[] }),
+        user?.role === 'admin' ? api.getAdminRegistrationCentre() : Promise.resolve(null),
       ]);
-      const loadedCourses = Array.isArray(cRes?.courses) ? cRes.courses : [];
-      setCourses(loadedCourses);
-      const staffScopedCourses =
-        user?.role === 'instructor'
-          ? loadedCourses.filter((c) =>
-              isSubjectAssignedToTeacher(
-                user,
-                { courseId: c.id, subjectName: c.subjectName || c.subject, level: c.level },
-                loadedCourses
+
+      const unwrap = <T,>(idx: number): T | null => {
+        const res = settled[idx];
+        return res && res.status === 'fulfilled' ? (res.value as T) : null;
+      };
+
+      const cRes = unwrap<{ courses: Course[] }>(0);
+      const lRes = unwrap<{ sessions: LiveSession[] }>(1);
+      const aRes = unwrap<{ admissions: AdmissionRequest[] }>(2);
+      const asgRes = unwrap<{ assignments: AssignmentSubmission[] }>(3);
+      const ovRes = unwrap<{ students: PublicUser[]; stats: typeof stats | null }>(4);
+      const exRes = unwrap<{ examDates: ExamDate[] }>(5);
+      const rtnRes = unwrap<{ routineSlots: RoutineSlot[] }>(6);
+      const remRes = unwrap<{ reminders: LessonReminder[] }>(7);
+      const mStatRes = unwrap<{ status: ClassroomMediaStatus }>(8);
+      const clsRes = unwrap<{ classrooms: VirtualClassroom[] }>(9);
+      const monRes = unwrap<typeof classroomMonitor>(10);
+      const stRes = unwrap<{ students: PublicUser[] }>(11);
+      const payRes = unwrap<{ payments: PaymentTransaction[] }>(12);
+      const tAppRes = unwrap<{ applications: TeacherApplication[]; teachers: PublicUser[] }>(13);
+      const pwRes = unwrap<{ requests: PublicPasswordResetRequest[] }>(14);
+      const regRes = unwrap<AdminRegistrationCentreData | null>(15);
+
+      if (cRes) {
+        const loadedCourses = Array.isArray(cRes.courses) ? cRes.courses : [];
+        setCourses(loadedCourses);
+        const staffScopedCourses =
+          user?.role === 'instructor'
+            ? loadedCourses.filter((c) =>
+                isSubjectAssignedToTeacher(
+                  user,
+                  { courseId: c.id, subjectName: c.subjectName || c.subject, level: c.level },
+                  loadedCourses
+                )
               )
-            )
-          : loadedCourses;
-      if (staffScopedCourses.length > 0 && !targetCourseId) {
-        setTargetCourseId(staffScopedCourses[0].id);
+            : loadedCourses;
+        if (staffScopedCourses.length > 0 && !targetCourseId) {
+          setTargetCourseId(staffScopedCourses[0].id);
+        }
       }
-      setSessions(Array.isArray(lRes?.sessions) ? lRes.sessions : []);
-      setAdmissions(Array.isArray(aRes?.admissions) ? aRes.admissions : []);
-      setAssignments(Array.isArray(asgRes?.assignments) ? asgRes.assignments : []);
-      setStudents(Array.isArray(ovRes?.students) ? ovRes.students : []);
-      if (ovRes?.stats) setStats(ovRes.stats);
-      setExamDates(Array.isArray(exRes?.examDates) ? exRes.examDates : []);
-      setRoutineSlots(Array.isArray(rtnRes?.routineSlots) ? rtnRes.routineSlots : []);
-      setReminders(Array.isArray(remRes?.reminders) ? remRes.reminders : []);
+      if (lRes) setSessions(Array.isArray(lRes.sessions) ? lRes.sessions : []);
+      if (asgRes) setAssignments(Array.isArray(asgRes.assignments) ? asgRes.assignments : []);
+      if (exRes) setExamDates(Array.isArray(exRes.examDates) ? exRes.examDates : []);
+      if (rtnRes) setRoutineSlots(Array.isArray(rtnRes.routineSlots) ? rtnRes.routineSlots : []);
+      if (remRes) setReminders(Array.isArray(remRes.reminders) ? remRes.reminders : []);
       if (mStatRes?.status) setMediaStatus(mStatRes.status);
-      setVirtualClassrooms(Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : []);
+      if (clsRes) setVirtualClassrooms(Array.isArray(clsRes.classrooms) ? clsRes.classrooms : []);
       if (monRes) setClassroomMonitor(monRes);
+
       if (user?.role === 'admin') {
-        setStudentAccounts(Array.isArray(stRes?.students) ? stRes.students : []);
-        setAdminPayments(Array.isArray(payRes?.payments) ? payRes.payments : []);
-        setTeacherApplications(Array.isArray(tAppRes?.applications) ? tAppRes.applications : []);
-        setTeacherDirectory(Array.isArray(tAppRes?.teachers) ? tAppRes.teachers : []);
-        setPasswordResets(Array.isArray(pwRes?.requests) ? pwRes.requests : []);
+        if (regRes) {
+          setRegistrationCentre(regRes);
+        }
+        const resolvedAdmissions = aRes?.admissions ?? regRes?.admissions;
+        if (resolvedAdmissions) setAdmissions(resolvedAdmissions);
+
+        const resolvedStudents = stRes?.students ?? regRes?.students;
+        if (resolvedStudents) setStudentAccounts(resolvedStudents);
+
+        const resolvedOverviewStudents = ovRes?.students ?? regRes?.students;
+        if (resolvedOverviewStudents) setStudents(resolvedOverviewStudents);
+        if (ovRes?.stats) setStats(ovRes.stats);
+
+        const resolvedPayments = payRes?.payments ?? regRes?.payments;
+        if (resolvedPayments) setAdminPayments(resolvedPayments);
+
+        const resolvedTeacherApps = tAppRes?.applications ?? regRes?.teacherApplications;
+        if (resolvedTeacherApps) setTeacherApplications(resolvedTeacherApps);
+
+        const resolvedTeachers = tAppRes?.teachers ?? regRes?.teachers;
+        if (resolvedTeachers) setTeacherDirectory(resolvedTeachers);
+
+        if (pwRes) setPasswordResets(Array.isArray(pwRes.requests) ? pwRes.requests : []);
+
+        const criticalFailure = settled[15]?.status === 'rejected' && settled[11]?.status === 'rejected';
+        if (criticalFailure) {
+          const reason = settled[15].status === 'rejected' ? settled[15].reason : null;
+          setError(reason instanceof Error ? reason.message : 'Unable to refresh administration data.');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load console data.');
+    } finally {
+      setRefreshingConsole(false);
     }
   };
 
@@ -385,12 +458,24 @@ export const AdminConsolePage: React.FC = () => {
       const requestedTab = searchParams.get('tab') as ConsoleTab | null;
       const allowedTabs: ConsoleTab[] =
         user?.role === 'admin'
-          ? ['access', 'directory', 'teacher_apps', 'classrooms', 'courses', 'live', 'routine', 'exams', 'admissions', 'grading']
+          ? [
+              'registration_centre',
+              'access',
+              'directory',
+              'teacher_apps',
+              'classrooms',
+              'courses',
+              'live',
+              'routine',
+              'exams',
+              'admissions',
+              'grading',
+            ]
           : ['courses', 'live', 'routine', 'grading'];
       if (requestedTab && allowedTabs.includes(requestedTab)) {
         setTab(requestedTab);
       } else if (user?.role === 'admin') {
-        setTab('access');
+        setTab('registration_centre');
       } else {
         setTab('courses');
       }
@@ -402,15 +487,16 @@ export const AdminConsolePage: React.FC = () => {
     if (!isVerifiedAccess) return;
     const timer = window.setInterval(async () => {
       try {
-        const [remRes, clsRes, monRes] = await Promise.all([
-          api.getReminders(),
-          api.getVirtualClassrooms(),
+        const [remRes, clsRes, monRes, regRes] = await Promise.all([
+          api.getReminders().catch(() => null),
+          api.getVirtualClassrooms().catch(() => null),
           user?.role === 'admin' ? api.getAdminClassroomsMonitor().catch(() => null) : Promise.resolve(null),
+          user?.role === 'admin' ? api.getAdminRegistrationCentre().catch(() => null) : Promise.resolve(null),
         ]);
-        const nextReminders = Array.isArray(remRes?.reminders) ? remRes.reminders : [];
-        const nextClassrooms = Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : [];
+        const nextReminders = Array.isArray(remRes?.reminders) ? remRes.reminders : null;
+        const nextClassrooms = Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : null;
 
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        if (nextReminders && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           for (const rem of nextReminders) {
             if (rem.reminderStatus === 'delivered' && !notifiedReminderIdsRef.current.has(rem.id)) {
               notifiedReminderIdsRef.current.add(rem.id);
@@ -423,9 +509,17 @@ export const AdminConsolePage: React.FC = () => {
             }
           }
         }
-        setReminders(nextReminders);
-        setVirtualClassrooms(nextClassrooms);
+        if (nextReminders) setReminders(nextReminders);
+        if (nextClassrooms) setVirtualClassrooms(nextClassrooms);
         if (monRes) setClassroomMonitor(monRes);
+        if (regRes) {
+          setRegistrationCentre(regRes);
+          setStudentAccounts(regRes.students);
+          setAdmissions(regRes.admissions);
+          setAdminPayments(regRes.payments);
+          setTeacherApplications(regRes.teacherApplications);
+          setTeacherDirectory(regRes.teachers);
+        }
       } catch {
         // silent background poll
       }
@@ -1333,6 +1427,26 @@ export const AdminConsolePage: React.FC = () => {
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowDirectEnrollModal(true)}
+                  className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Add Student Manually
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshingConsole}
+                  onClick={() => loadAll()}
+                  className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-brand-navy bg-white px-3.5 py-2 rounded-lg text-xs font-semibold text-brand-navy disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingConsole ? 'animate-spin' : ''}`} />
+                  {refreshingConsole ? 'Syncing...' : 'Refresh Data'}
+                </button>
+              </>
+            )}
             {!isAdmin && (
               <Link
                 to="/teacher"
@@ -1351,28 +1465,63 @@ export const AdminConsolePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Summary Stats */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {(isAdmin
-            ? [
-                { label: 'Active Courses', value: courses.length },
-                { label: 'Registered Accounts', value: stats.totalUsers },
-                { label: 'Pending Admissions', value: admissions.filter((a) => a.status === 'pending_review').length },
-                { label: 'Virtual Classrooms', value: virtualClassrooms.length },
-              ]
-            : [
-                { label: 'Assigned Courses', value: courses.length },
-                { label: 'Scheduled Classrooms', value: virtualClassrooms.length },
-                { label: 'Live Sessions', value: sessions.length },
-                { label: 'Assignments to Grade', value: assignments.filter((a) => a.status === 'submitted').length },
-              ]
-          ).map((s) => (
-            <div key={s.label} className="bg-white rounded-xl border border-brand-navy/10 p-5">
-              <p className="text-xs text-brand-navy/60 font-medium">{s.label}</p>
-              <p className="font-serif text-3xl font-bold text-brand-navy mt-1 tabular-nums">{s.value}</p>
-            </div>
-          ))}
-        </div>
+        {/* Summary Stats, Persistent Admin Notifications & Recent Registrations */}
+        {isAdmin && registrationCentre ? (
+          <AdminSummaryAndNotifications
+            summary={registrationCentre.summary}
+            notifications={registrationCentre.notifications}
+            recentRegistrations={registrationCentre.recentRegistrations}
+            auditLogs={registrationCentre.auditLogs}
+            onNavigateSubTab={(subTab) => {
+              setTab('registration_centre');
+              setRegSubTab(subTab);
+            }}
+            onNavigateConsoleTab={(targetTab) => setTab(targetTab)}
+            onInspectRecent={(item: RecentRegistrationItem) => {
+              if (item.kind === 'student_account') {
+                setActiveStudentId(item.targetId);
+              } else if (item.kind === 'teacher_application') {
+                setTab('registration_centre');
+                setRegSubTab('teachers');
+              } else if (item.kind === 'package_request') {
+                setTab('access');
+              } else {
+                setTab('registration_centre');
+                setRegSubTab('students');
+              }
+            }}
+            onMarkNotificationRead={async (notifId) => {
+              await api.markAdminNotificationRead(notifId);
+              await loadAll();
+            }}
+            onMarkAllNotificationsRead={async () => {
+              await api.markAllAdminNotificationsRead();
+              await loadAll();
+            }}
+          />
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {(isAdmin
+              ? [
+                  { label: 'Active Courses', value: courses.length },
+                  { label: 'Registered Accounts', value: stats.totalUsers },
+                  { label: 'Pending Admissions', value: admissions.filter((a) => a.status === 'pending_review').length },
+                  { label: 'Virtual Classrooms', value: virtualClassrooms.length },
+                ]
+              : [
+                  { label: 'Assigned Courses', value: courses.length },
+                  { label: 'Scheduled Classrooms', value: virtualClassrooms.length },
+                  { label: 'Live Sessions', value: sessions.length },
+                  { label: 'Assignments to Grade', value: assignments.filter((a) => a.status === 'submitted').length },
+                ]
+            ).map((s) => (
+              <div key={s.label} className="bg-white rounded-xl border border-brand-navy/10 p-5">
+                <p className="text-xs text-brand-navy/60 font-medium">{s.label}</p>
+                <p className="font-serif text-3xl font-bold text-brand-navy mt-1 tabular-nums">{s.value}</p>
+              </div>
+            ))}
+          </div>
+        )}
 
         {notice && (
           <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm">
@@ -1514,6 +1663,19 @@ export const AdminConsolePage: React.FC = () => {
           )}
           {(
             [
+              ...(isAdmin
+                ? [
+                    {
+                      id: 'registration_centre',
+                      label: `Registration & Applications${
+                        registrationCentre?.summary.unreadNotificationsCount
+                          ? ` (${registrationCentre.summary.unreadNotificationsCount})`
+                          : ''
+                      }`,
+                      icon: Users,
+                    } as const,
+                  ]
+                : []),
               ...(isAdmin ? [{ id: 'access', label: 'Student Subject Access', icon: ShieldCheck } as const] : []),
               ...(isAdmin
                 ? [{ id: 'directory', label: 'Accepted Teachers & Granted Students', icon: Award } as const]
@@ -1548,6 +1710,20 @@ export const AdminConsolePage: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {tab === 'registration_centre' && isAdmin && registrationCentre && (
+          <RegistrationCentrePanel
+            data={registrationCentre}
+            courses={courses}
+            activeSubTab={regSubTab}
+            onChangeSubTab={setRegSubTab}
+            onOpenDirectEnroll={() => setShowDirectEnrollModal(true)}
+            onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
+            onRefresh={loadAll}
+            onNotice={(msg) => setNotice(msg)}
+            onError={(msg) => setError(msg)}
+          />
+        )}
 
         {tab === 'teacher_apps' && isAdmin && (
           <div className="space-y-6">
@@ -4995,6 +5171,110 @@ export const AdminConsolePage: React.FC = () => {
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Direct Student Enrollment Modal (Admin Only) */}
+        {isAdmin && (
+          <DirectStudentEnrollModal
+            open={showDirectEnrollModal}
+            courses={courses}
+            onClose={() => setShowDirectEnrollModal(false)}
+            onCreated={async (createdStudent) => {
+              await loadAll();
+              setNotice(`Enrolled ${createdStudent.name} (${createdStudent.studentCode || createdStudent.email}).`);
+            }}
+            onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
+          />
+        )}
+
+        {/* Full Student Profile & Access Drawer (Admin Only) */}
+        {isAdmin && (
+          <StudentProfileDrawer
+            student={
+              activeStudentId
+                ? (registrationCentre?.students ?? studentAccounts).find((s) => s.id === activeStudentId) || null
+                : null
+            }
+            courses={courses}
+            enrollments={registrationCentre?.enrollments ?? []}
+            payments={registrationCentre?.payments ?? adminPayments}
+            admissions={registrationCentre?.admissions ?? admissions}
+            documents={registrationCentre?.documents ?? []}
+            onClose={() => setActiveStudentId(null)}
+            onRefresh={loadAll}
+            onPreviewDocument={async (doc) => {
+              try {
+                if (drawerPreviewDoc?.objectUrl) {
+                  URL.revokeObjectURL(drawerPreviewDoc.objectUrl);
+                }
+                const { blob, contentType } = await api.fetchProtectedDocumentBlob(doc.downloadPath, true);
+                const objectUrl = URL.createObjectURL(blob);
+                setDrawerPreviewDoc({ entry: doc, objectUrl, contentType });
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Unable to preview document.');
+              }
+            }}
+          />
+        )}
+
+        {/* Safe Document Preview Modal for StudentProfileDrawer */}
+        {drawerPreviewDoc && (
+          <div
+            className="fixed inset-0 z-[60] bg-brand-navy/75 flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="w-full max-w-4xl h-[85vh] bg-white rounded-2xl border border-brand-navy/15 shadow-2xl flex flex-col overflow-hidden">
+              <div className="px-5 py-3.5 bg-brand-offwhite border-b border-brand-navy/10 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-brand-navy truncate">{drawerPreviewDoc.entry.originalName}</p>
+                  <p className="text-[11px] text-brand-navy/60">
+                    {drawerPreviewDoc.entry.applicantName} · {drawerPreviewDoc.contentType}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      api.downloadProtectedDocument(
+                        drawerPreviewDoc.entry.downloadPath,
+                        drawerPreviewDoc.entry.originalName
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3 py-1.5 rounded-lg text-xs font-semibold"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      URL.revokeObjectURL(drawerPreviewDoc.objectUrl);
+                      setDrawerPreviewDoc(null);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-brand-navy/10"
+                    aria-label="Close document preview"
+                  >
+                    <X className="w-4 h-4 text-brand-navy" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 bg-brand-offwhite overflow-auto flex items-center justify-center p-4">
+                {drawerPreviewDoc.contentType.startsWith('image/') ? (
+                  <img
+                    src={drawerPreviewDoc.objectUrl}
+                    alt={drawerPreviewDoc.entry.originalName}
+                    className="max-w-full max-h-full object-contain rounded-lg border border-brand-navy/10 bg-white"
+                  />
+                ) : (
+                  <iframe
+                    src={drawerPreviewDoc.objectUrl}
+                    title={drawerPreviewDoc.entry.originalName}
+                    className="w-full h-full rounded-lg border border-brand-navy/10 bg-white"
+                  />
+                )}
+              </div>
             </div>
           </div>
         )}

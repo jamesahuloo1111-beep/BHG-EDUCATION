@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AdminAuditLog,
+  AdminNotification,
+  AdminNotificationType,
   AdmissionRequest,
   AssignmentSubmission,
   ClassroomAttendanceRecord,
@@ -63,12 +66,28 @@ export interface StoredTeacherApplication extends Omit<TeacherApplication, 'docu
   documents: StoredTeacherDocument[];
 }
 
+export interface StoredStudentDocument {
+  id: string;
+  ownerUserId: string;
+  applicantName: string;
+  applicantEmail: string;
+  originalName: string;
+  mimeType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  sizeBytes: number;
+  category: string;
+  storageFileName: string;
+  verified: boolean;
+  uploadedByName: string;
+  uploadedAt: string;
+}
+
 export interface StoredPasswordResetRecord {
   id: string;
   userId: string;
   userName: string;
   email: string;
   role: 'student' | 'instructor';
+  purpose?: 'password_reset' | 'student_invite';
   deliveryMode: 'email' | 'admin_assist';
   tokenHash?: string;
   codeHash?: string;
@@ -97,7 +116,10 @@ export interface LmsDatabase {
   classroomMessages: ClassroomChatMessage[];
   reminders: LessonReminder[];
   teacherApplications: StoredTeacherApplication[];
+  studentDocuments: StoredStudentDocument[];
   passwordResets: StoredPasswordResetRecord[];
+  adminNotifications: AdminNotification[];
+  adminAuditLogs: AdminAuditLog[];
   adminConfig: AdminConfig;
 }
 
@@ -255,7 +277,10 @@ function createInitialDb(): LmsDatabase {
     classroomMessages: [],
     reminders: [],
     teacherApplications: [],
+    studentDocuments: [],
     passwordResets: [],
+    adminNotifications: [],
+    adminAuditLogs: [],
     adminConfig: {},
   };
 }
@@ -267,6 +292,8 @@ let lastSavedAtIso: string | null = null;
 let lastHydratedAtIso: string | null = null;
 let lastHydratedAtMs = 0;
 let lastStorageError: string | null = null;
+let lastRemoteWriteOk = true;
+let lastRemoteWriteError: string | null = null;
 let integrityOkFlag = true;
 let pendingRemoteWrite: Promise<void> = Promise.resolve();
 let remoteSeedChecked = false;
@@ -306,7 +333,10 @@ function isValidPartialDbObject(candidate: unknown): candidate is Partial<LmsDat
     'classroomMessages',
     'reminders',
     'teacherApplications',
+    'studentDocuments',
     'passwordResets',
+    'adminNotifications',
+    'adminAuditLogs',
   ];
   for (const key of arrayKeys) {
     if (key in obj && obj[key] !== undefined && !Array.isArray(obj[key])) {
@@ -573,7 +603,10 @@ function normalizeParsedDb(
     classroomMessages: Array.isArray(parsed.classroomMessages) ? parsed.classroomMessages : [],
     reminders: sanitizedReminders,
     teacherApplications: Array.isArray(parsed.teacherApplications) ? parsed.teacherApplications : [],
+    studentDocuments: Array.isArray(parsed.studentDocuments) ? parsed.studentDocuments : [],
     passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
+    adminNotifications: Array.isArray(parsed.adminNotifications) ? parsed.adminNotifications : [],
+    adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
     adminConfig: parsed.adminConfig && typeof parsed.adminConfig === 'object' ? parsed.adminConfig : {},
   };
 }
@@ -637,24 +670,33 @@ function writeLocalDbWithIntegrity(db: LmsDatabase, skipRemote = false): void {
 
   if (!skipRemote && isRemoteStorageConfigured()) {
     const { raw } = wrapIntegrityEnvelope(db);
+    lastRemoteWriteOk = true;
+    lastRemoteWriteError = null;
     pendingRemoteWrite = pendingRemoteWrite
       .then(async () => {
         const current = await runRemoteKvCommand<string | null>(['GET', REMOTE_DB_KEY]);
         if (current.ok && typeof current.result === 'string' && current.result.length > 20) {
-          await runRemoteKvCommand(['SET', REMOTE_BACKUP_LATEST_KEY, current.result]);
+          await runRemoteKvCommand(['SET', REMOTE_BACKUP_LATEST_KEY, current.result]).catch(() => {});
         }
-        const saved = await runRemoteKvCommand(['SET', REMOTE_DB_KEY, raw]);
+        const saved = await runRemoteKvCommand(['SET', REMOTE_DB_KEY, raw], 12_000);
         if ('error' in saved) {
           lastStorageError = saved.error;
+          lastRemoteWriteOk = false;
+          lastRemoteWriteError = saved.error;
           console.error('[BHG-DB] Remote KV write failed:', saved.error);
         } else {
           lastStorageError = null;
+          lastRemoteWriteOk = true;
+          lastRemoteWriteError = null;
           lastSavedAtIso = new Date().toISOString();
         }
       })
       .catch((err) => {
-        lastStorageError = err instanceof Error ? err.message : 'Remote persistence error.';
-        console.error('[BHG-DB] Remote persistence queue error:', lastStorageError);
+        const msg = err instanceof Error ? err.message : 'Remote persistence error.';
+        lastStorageError = msg;
+        lastRemoteWriteOk = false;
+        lastRemoteWriteError = msg;
+        console.error('[BHG-DB] Remote persistence queue error:', msg);
       });
   }
 }
@@ -805,6 +847,75 @@ export async function flushPendingDbWrites(): Promise<void> {
   await pendingRemoteWrite;
 }
 
+export async function flushPendingDbWritesStrict(): Promise<{ ok: boolean; error?: string }> {
+  await pendingRemoteWrite;
+  if (isRemoteStorageConfigured() && !lastRemoteWriteOk) {
+    return { ok: false, error: lastRemoteWriteError || 'Failed to persist record to production database.' };
+  }
+  return { ok: true };
+}
+
+export function pushAdminNotification(
+  db: LmsDatabase,
+  input: {
+    type: AdminNotificationType;
+    title: string;
+    message: string;
+    targetType: AdminNotification['targetType'];
+    targetId: string;
+    applicantName?: string;
+    applicantEmail?: string;
+  }
+): AdminNotification {
+  const item: AdminNotification = {
+    id: `ntf_${crypto.randomUUID()}`,
+    type: input.type,
+    title: input.title,
+    message: input.message,
+    targetType: input.targetType,
+    targetId: input.targetId,
+    applicantName: input.applicantName,
+    applicantEmail: input.applicantEmail,
+    reviewed: false,
+    createdAt: new Date().toISOString(),
+  };
+  db.adminNotifications.unshift(item);
+  if (db.adminNotifications.length > 300) {
+    db.adminNotifications = db.adminNotifications.slice(0, 300);
+  }
+  return item;
+}
+
+export function recordAdminAuditLog(
+  db: LmsDatabase,
+  input: {
+    adminUserId: string;
+    adminName: string;
+    action: string;
+    targetType: AdminAuditLog['targetType'];
+    targetId: string;
+    targetLabel: string;
+    details?: string;
+  }
+): AdminAuditLog {
+  const entry: AdminAuditLog = {
+    id: `aud_${crypto.randomUUID()}`,
+    adminUserId: input.adminUserId,
+    adminName: input.adminName,
+    action: input.action,
+    targetType: input.targetType,
+    targetId: input.targetId,
+    targetLabel: input.targetLabel,
+    details: input.details,
+    createdAt: new Date().toISOString(),
+  };
+  db.adminAuditLogs.unshift(entry);
+  if (db.adminAuditLogs.length > 500) {
+    db.adminAuditLogs = db.adminAuditLogs.slice(0, 500);
+  }
+  return entry;
+}
+
 export function saveDb(db: LmsDatabase): void {
   if (!isValidPartialDbObject(db)) {
     integrityOkFlag = false;
@@ -900,18 +1011,33 @@ export function toPublicUser(user: StoredUser): PublicUser {
 
   return {
     id: user.id,
+    studentCode: user.studentCode,
     name: user.name,
     email: user.email,
     role: user.role,
     gradeLevel: user.gradeLevel,
+    academicCategory: user.academicCategory,
+    academicYear: user.academicYear,
+    academicTerm: user.academicTerm,
     shsProgramme: user.shsProgramme,
     subjectSpecialization: user.subjectSpecialization,
     assignedSubjects: Array.isArray(user.assignedSubjects) ? user.assignedSubjects : undefined,
+    selectedSubjects: Array.isArray(user.selectedSubjects) ? user.selectedSubjects : undefined,
+    selectedCourseIds: Array.isArray(user.selectedCourseIds) ? user.selectedCourseIds : undefined,
+    tuitionPackageId: user.tuitionPackageId,
+    tuitionPackageName: user.tuitionPackageName,
+    admissionStatus: user.admissionStatus,
+    registrationSource: user.registrationSource,
+    requiresPasswordSetup: Boolean(user.requiresPasswordSetup),
+    invitationStatus: user.invitationStatus,
+    invitedAt: user.invitedAt,
+    activatedAt: user.activatedAt,
     teacherStatus,
     isSuspended: Boolean(user.isSuspended),
     suspensionReason: user.suspensionReason,
     teacherApplicationId: user.teacherApplicationId,
     phone: user.phone,
+    parentContact: user.parentContact,
     schoolOrInstitution: user.schoolOrInstitution,
     qualifications: user.qualifications,
     grantedCourseIds: Array.isArray(user.grantedCourseIds) ? user.grantedCourseIds : [],

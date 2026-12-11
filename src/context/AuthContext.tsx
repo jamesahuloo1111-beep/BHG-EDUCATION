@@ -15,6 +15,8 @@ interface AuthContextValue {
     password: string;
     gradeLevel: string;
     shsProgramme?: ShsProgramme;
+    phone?: string;
+    parentContact?: string;
     role: 'student' | 'instructor';
     subjectSpecialization?: string;
     assignedSubjects?: TeacherAssignedSubject[];
@@ -124,6 +126,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       password: string;
       gradeLevel: string;
       shsProgramme?: ShsProgramme;
+      phone?: string;
+      parentContact?: string;
       role: 'student' | 'instructor';
       subjectSpecialization?: string;
       assignedSubjects?: TeacherAssignedSubject[];
