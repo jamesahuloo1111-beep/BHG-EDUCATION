@@ -123,7 +123,7 @@ export const HomePage: React.FC = () => {
                 desc: 'Apply nationwide across Ghana for BECE Private Registration, one-on-one home tuition, or live virtual admission.',
               },
               {
-                title: 'Monthly Tuition Plans',
+                title: 'Online Monthly Tuition Plans',
                 desc: 'Clear GHS 400–GHS 700 monthly packages covering Core and Elective subjects via Mobile Money.',
               },
               {
@@ -306,7 +306,7 @@ export const HomePage: React.FC = () => {
           <div className="mt-10 bg-white rounded-xl border border-brand-gold/40 p-6 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
-                Monthly Tuition Plans · GHS 400 – GHS 700 / month
+                Online Monthly Tuition Plans · GHS 400 – GHS 700 / month
               </p>
               <p className="font-serif text-xl font-bold text-brand-navy">
                 Pay for Core Subjects or Core + 1 to 5 Electives via Mobile Money Prompt

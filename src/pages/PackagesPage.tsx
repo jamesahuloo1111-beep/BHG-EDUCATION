@@ -35,7 +35,7 @@ export const PackagesPage: React.FC = () => {
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-8 pb-8 border-b border-brand-navy/10">
           <div className="space-y-2 max-w-2xl">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-gold">
-              Monthly Tuition Plans · Ghana Cedis (GHS)
+              Online Monthly Tuition Plans · Ghana Cedis (GHS)
             </p>
             <h1 className="font-serif text-4xl md:text-5xl font-bold text-brand-navy">
               Tuition Packages & Instant Payment Prompt
