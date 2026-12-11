@@ -1,29 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
-  CheckCircle2,
-  Clock,
   Download,
   Eye,
   FileText,
   GraduationCap,
   Mail,
-  MessageSquare,
   Search,
-  ShieldAlert,
-  ShieldCheck,
   Upload,
   UserCheck,
   UserPlus,
   X,
-  XCircle,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import {
   getAllCatalogSubjects,
   groupTeacherSubjectsByLevelAndCategory,
-  makeTeacherSubjectKey,
 } from '../../lib/curriculumCatalog';
 import { resolveUserTrack } from '../../lib/packages';
+import {
+  TEACHER_APPLICATION_STATUSES,
+  resolveTeacherApplicationStatus,
+} from '../../lib/teacherApplicationStatus';
 import { formatGhanaDateTime } from '../../lib/time';
 import type {
   AdminRegistrationCentreData,
@@ -32,9 +29,10 @@ import type {
   Course,
   PublicUser,
   SubmittedDocumentEntry,
-  TeacherAssignedSubject,
+  TeacherApplicationStatus,
 } from '../../types/lms';
 import type { RegistrationSubTab } from './AdminSummaryAndNotifications';
+import { TeacherApplicationReviewCard } from './TeacherApplicationReviewCard';
 
 interface RegistrationCentrePanelProps {
   data: AdminRegistrationCentreData;
@@ -91,15 +89,9 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
   const [admissionNoteDraft, setAdmissionNoteDraft] = useState('');
   const [updatingAdmissionId, setUpdatingAdmissionId] = useState<string | null>(null);
 
-  // Sub-tab B: Teacher Applications filters & controls
+  // Sub-tab B: Teacher Applications filters
   const [teacherQuery, setTeacherQuery] = useState('');
-  const [teacherFilter, setTeacherFilter] = useState<'all' | 'Pending Verification' | 'Verified' | 'Rejected'>('all');
-  const [expandedAppId, setExpandedAppId] = useState<string | null>(null);
-  const [appNotes, setAppNotes] = useState<Record<string, string>>({});
-  const [infoRequestDrafts, setInfoRequestDrafts] = useState<Record<string, string>>({});
-  const [showInfoBoxId, setShowInfoBoxId] = useState<string | null>(null);
-  const [subjectEdits, setSubjectEdits] = useState<Record<string, TeacherAssignedSubject[]>>({});
-  const [busyAppId, setBusyAppId] = useState<string | null>(null);
+  const [teacherFilter, setTeacherFilter] = useState<'all' | TeacherApplicationStatus | 'suspended'>('all');
 
   // Sub-tab C: Documents filters, upload & in-app preview modal
   const [docQuery, setDocQuery] = useState('');
@@ -172,12 +164,19 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
         app.fullName.toLowerCase().includes(q) ||
         app.email.toLowerCase().includes(q) ||
         app.phone.toLowerCase().includes(q) ||
+        (app.highestQualification || '').toLowerCase().includes(q) ||
+        (app.courseOfStudy || '').toLowerCase().includes(q) ||
         app.subjectsTaught.some((s) => s.subjectName.toLowerCase().includes(q));
       if (!matchesQ) return false;
-      if (teacherFilter !== 'all') return app.status === teacherFilter;
+      if (teacherFilter === 'suspended') {
+        return Boolean(teacherById.get(app.userId)?.isSuspended);
+      }
+      if (teacherFilter !== 'all') {
+        return resolveTeacherApplicationStatus(app) === teacherFilter;
+      }
       return true;
     });
-  }, [data.teacherApplications, teacherQuery, teacherFilter]);
+  }, [data.teacherApplications, teacherQuery, teacherFilter, teacherById]);
 
   const filteredDocs = useMemo(() => {
     const q = docQuery.trim().toLowerCase();
@@ -282,63 +281,6 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
       onError(err instanceof Error ? err.message : 'Unable to update admission request.');
     } finally {
       setUpdatingAdmissionId(null);
-    }
-  };
-
-  const handleTeacherAction = async (
-    appId: string,
-    action: 'approve' | 'reject' | 'request_info' | 'mark_pending' | 'verify_documents',
-    extra?: { documentsVerified?: boolean; assignedSubjects?: TeacherAssignedSubject[] }
-  ) => {
-    setBusyAppId(appId);
-    onError('');
-    onNotice('');
-    try {
-      const res = await api.reviewTeacherApplication(appId, {
-        action,
-        documentsVerified: extra?.documentsVerified,
-        adminNote: appNotes[appId],
-        infoRequestedNote: action === 'request_info' ? infoRequestDrafts[appId] : undefined,
-        assignedSubjects: extra?.assignedSubjects,
-      });
-      if (action === 'request_info') {
-        setShowInfoBoxId(null);
-      }
-      await onRefresh();
-      const labelMap: Record<typeof action, string> = {
-        approve: `Approved ${res.application.fullName} as a Verified B.H.G Teacher.`,
-        reject: `Rejected teacher application for ${res.application.fullName}.`,
-        request_info: `Requested additional information from ${res.application.fullName}.`,
-        mark_pending: `Marked ${res.application.fullName}'s application as Pending Verification.`,
-        verify_documents: `Updated document verification for ${res.application.fullName}.`,
-      };
-      onNotice(labelMap[action]);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to update teacher application.');
-    } finally {
-      setBusyAppId(null);
-    }
-  };
-
-  const handleToggleTeacherSuspension = async (teacherId: string, suspended: boolean) => {
-    setBusyAppId(teacherId);
-    onError('');
-    onNotice('');
-    try {
-      const res = await api.toggleTeacherSuspension(teacherId, {
-        suspended,
-        reason: suspended ? 'Suspended by B.H.G Administration.' : undefined,
-      });
-      await onRefresh();
-      onNotice(
-        suspended
-          ? `Suspended teacher account ${res.teacher.name}.`
-          : `Reactivated teacher account ${res.teacher.name}.`
-      );
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Unable to update teacher account status.');
-    } finally {
-      setBusyAppId(null);
     }
   };
 
@@ -657,7 +599,7 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
               />
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {(['all', 'Pending Verification', 'Verified', 'Rejected'] as const).map((statusOpt) => (
+              {(['all', ...TEACHER_APPLICATION_STATUSES, 'suspended'] as const).map((statusOpt) => (
                 <button
                   key={statusOpt}
                   type="button"
@@ -668,7 +610,14 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                       : 'bg-brand-offwhite text-brand-navy border-brand-navy/15 hover:border-brand-gold'
                   }`}
                 >
-                  {statusOpt === 'all' ? 'All Applications' : statusOpt}
+                  {statusOpt === 'all'
+                    ? `All (${data.teacherApplications.length})`
+                    : statusOpt === 'suspended'
+                      ? `Suspended (${data.teachers.filter((t) => t.isSuspended).length})`
+                      : `${statusOpt} (${
+                          data.teacherApplications.filter((a) => resolveTeacherApplicationStatus(a) === statusOpt)
+                            .length
+                        })`}
                 </button>
               ))}
             </div>
@@ -680,292 +629,24 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
             </p>
           ) : (
             <div className="space-y-4">
-              {filteredTeacherApps.map((app) => {
-                const linkedTeacher = teacherById.get(app.userId);
-                const isExpanded = expandedAppId === app.id;
-                const draftSubjects = subjectEdits[app.id] ?? app.subjectsTaught;
-                const busy = busyAppId === app.id || busyAppId === app.userId;
-
-                return (
-                  <div key={app.id} className="rounded-xl border border-brand-navy/15 overflow-hidden bg-white">
-                    <div className="p-4 flex flex-wrap items-start justify-between gap-4 bg-brand-offwhite/60">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-serif text-lg font-bold text-brand-navy">{app.fullName}</h3>
-                          <span className="text-xs font-semibold text-brand-gold">
-                            · {linkedTeacher?.isSuspended ? 'Suspended' : app.status}
-                          </span>
-                        </div>
-                        <p className="text-xs text-brand-navy/70">
-                          {app.email} · {app.phone} · {app.location}
-                        </p>
-                        <p className="text-xs text-brand-navy/75">
-                          <span className="font-semibold">Subjects:</span>{' '}
-                          {app.subjectsTaught.map((s) => `${s.subjectName} (${s.level})`).join(', ') || 'None listed'}
-                        </p>
-                        <p className="text-[11px] text-brand-navy/60">
-                          {app.yearsExperience} yr(s) experience · {app.schoolOrInstitution} ·{' '}
-                          {app.documents.length} attachment(s) · Submitted {formatGhanaDateTime(app.createdAt)}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedAppId(isExpanded ? null : app.id)}
-                          className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white text-xs font-semibold text-brand-navy hover:border-brand-navy"
-                        >
-                          {isExpanded ? 'Hide Details' : 'Review Application'}
-                        </button>
-                        {app.status !== 'Verified' && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleTeacherAction(app.id, 'approve', { assignedSubjects: draftSubjects })
-                            }
-                            className="inline-flex items-center gap-1 bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-60"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Approve Teacher
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {isExpanded && (
-                      <div className="p-5 border-t border-brand-navy/10 space-y-4 text-xs">
-                        <div className="grid md:grid-cols-2 gap-4">
-                          <div className="space-y-1.5">
-                            <p className="font-semibold text-brand-navy">Qualifications</p>
-                            <p className="text-brand-navy/75 whitespace-pre-line bg-brand-offwhite p-3 rounded-lg border border-brand-navy/10">
-                              {app.qualifications}
-                            </p>
-                          </div>
-                          <div className="space-y-1.5">
-                            <p className="font-semibold text-brand-navy">Teaching Experience</p>
-                            <p className="text-brand-navy/75 whitespace-pre-line bg-brand-offwhite p-3 rounded-lg border border-brand-navy/10">
-                              {app.experienceSummary}
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Supporting Documents */}
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <p className="font-semibold text-brand-navy">
-                              Uploaded Verification Documents ({app.documents.length})
-                            </p>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                handleTeacherAction(app.id, 'verify_documents', {
-                                  documentsVerified: !app.documentsVerified,
-                                })
-                              }
-                              className="text-xs font-semibold text-brand-navy hover:text-brand-gold underline"
-                            >
-                              {app.documentsVerified ? 'Documents Marked Verified' : 'Mark Documents Verified'}
-                            </button>
-                          </div>
-                          {app.documents.length === 0 ? (
-                            <p className="text-brand-navy/60">No documents attached.</p>
-                          ) : (
-                            <div className="grid sm:grid-cols-2 gap-2">
-                              {app.documents.map((doc) => {
-                                const docEntry: SubmittedDocumentEntry = {
-                                  id: doc.id,
-                                  ownerType: 'teacher',
-                                  ownerUserId: app.userId,
-                                  applicationId: app.id,
-                                  applicantName: app.fullName,
-                                  applicantEmail: app.email,
-                                  originalName: doc.originalName,
-                                  mimeType: doc.mimeType,
-                                  sizeBytes: doc.sizeBytes,
-                                  uploadedAt: doc.uploadedAt,
-                                  verified: Boolean(doc.verified || app.documentsVerified),
-                                  category: 'Teacher Verification Document',
-                                  downloadPath: `/api/teacher-applications/${encodeURIComponent(
-                                    app.id
-                                  )}/documents/${encodeURIComponent(doc.id)}`,
-                                };
-                                return (
-                                  <div
-                                    key={doc.id}
-                                    className="p-3 rounded-lg border border-brand-navy/10 bg-brand-offwhite flex items-center justify-between gap-2"
-                                  >
-                                    <div className="min-w-0">
-                                      <p className="font-semibold text-brand-navy truncate">{doc.originalName}</p>
-                                      <p className="text-[11px] text-brand-navy/60">
-                                        {(doc.sizeBytes / 1024).toFixed(1)} KB · {doc.mimeType}
-                                      </p>
-                                    </div>
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <button
-                                        type="button"
-                                        disabled={loadingPreviewId === doc.id}
-                                        onClick={() => openDocumentPreview(docEntry)}
-                                        className="inline-flex items-center gap-1 text-brand-navy hover:text-brand-gold font-semibold"
-                                      >
-                                        <Eye className="w-3.5 h-3.5" /> View
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDownloadDocument(docEntry)}
-                                        className="inline-flex items-center gap-1 text-brand-navy hover:text-brand-gold font-semibold"
-                                      >
-                                        <Download className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Assign Teaching Subjects */}
-                        <div className="space-y-2">
-                          <p className="font-semibold text-brand-navy">
-                            Assigned Teaching Subjects ({draftSubjects.length} selected)
-                          </p>
-                          <div className="max-h-40 overflow-y-auto p-3 rounded-lg bg-brand-offwhite border border-brand-navy/10 space-y-2.5">
-                            {groupedSubjects.map((lvl) => (
-                              <div key={lvl.level} className="space-y-1">
-                                <p className="text-[11px] font-bold uppercase tracking-wider text-brand-gold">
-                                  {lvl.sectionHeading}
-                                </p>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {lvl.categories.flatMap((cat) =>
-                                    cat.subjects.map((subj) => {
-                                      const key = makeTeacherSubjectKey(subj);
-                                      const selected = draftSubjects.some((s) => makeTeacherSubjectKey(s) === key);
-                                      return (
-                                        <button
-                                          key={key}
-                                          type="button"
-                                          onClick={() => {
-                                            setSubjectEdits((prev) => {
-                                              const cur = prev[app.id] ?? app.subjectsTaught;
-                                              const exists = cur.some((s) => makeTeacherSubjectKey(s) === key);
-                                              return {
-                                                ...prev,
-                                                [app.id]: exists
-                                                  ? cur.filter((s) => makeTeacherSubjectKey(s) !== key)
-                                                  : [...cur, subj],
-                                              };
-                                            });
-                                          }}
-                                          className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
-                                            selected
-                                              ? 'bg-brand-navy text-white border-brand-navy'
-                                              : 'bg-white text-brand-navy border-brand-navy/15 hover:border-brand-gold'
-                                          }`}
-                                        >
-                                          {subj.subjectName}
-                                        </button>
-                                      );
-                                    })
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Admin Note & Info Request */}
-                        <div className="space-y-2">
-                          <input
-                            type="text"
-                            value={appNotes[app.id] ?? app.adminNote ?? ''}
-                            onChange={(e) => setAppNotes((prev) => ({ ...prev, [app.id]: e.target.value }))}
-                            placeholder="Optional administrator review note..."
-                            className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 text-xs"
-                          />
-                          {showInfoBoxId === app.id && (
-                            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-2">
-                              <textarea
-                                rows={2}
-                                value={infoRequestDrafts[app.id] || ''}
-                                onChange={(e) =>
-                                  setInfoRequestDrafts((prev) => ({ ...prev, [app.id]: e.target.value }))
-                                }
-                                placeholder="Specify what additional documents or details the applicant should submit..."
-                                className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-xs"
-                              />
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => handleTeacherAction(app.id, 'request_info')}
-                                className="bg-amber-700 hover:bg-amber-800 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold"
-                              >
-                                Send Information Request
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Review Actions */}
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-brand-navy/10">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleTeacherAction(app.id, 'approve', { assignedSubjects: draftSubjects })
-                            }
-                            className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 rounded-lg font-semibold disabled:opacity-60"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Approve Teacher
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => setShowInfoBoxId(showInfoBoxId === app.id ? null : app.id)}
-                            className="inline-flex items-center gap-1.5 border border-brand-navy/25 text-brand-navy hover:border-brand-navy px-3.5 py-2 rounded-lg font-semibold"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" /> Request Additional Info
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleTeacherAction(app.id, 'mark_pending')}
-                            className="inline-flex items-center gap-1.5 border border-amber-300 text-amber-900 hover:bg-amber-50 px-3.5 py-2 rounded-lg font-semibold"
-                          >
-                            <Clock className="w-3.5 h-3.5" /> Mark as Pending
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleTeacherAction(app.id, 'reject')}
-                            className="inline-flex items-center gap-1.5 border border-red-200 text-red-700 hover:bg-red-50 px-3.5 py-2 rounded-lg font-semibold"
-                          >
-                            <XCircle className="w-3.5 h-3.5" /> Reject Application
-                          </button>
-                          {linkedTeacher && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handleToggleTeacherSuspension(linkedTeacher.id, !linkedTeacher.isSuspended)}
-                              className="inline-flex items-center gap-1.5 ml-auto border border-brand-navy/20 text-brand-navy hover:border-brand-navy px-3.5 py-2 rounded-lg font-semibold"
-                            >
-                              {linkedTeacher.isSuspended ? (
-                                <>
-                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" /> Activate Teacher
-                                </>
-                              ) : (
-                                <>
-                                  <ShieldAlert className="w-3.5 h-3.5 text-red-600" /> Suspend Teacher
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {filteredTeacherApps.map((app) => (
+                <TeacherApplicationReviewCard
+                  key={app.id}
+                  app={app}
+                  linkedTeacher={teacherById.get(app.userId)}
+                  groupedCatalog={groupedSubjects}
+                  defaultExpanded={filteredTeacherApps.length === 1}
+                  onUpdated={async (_res, msg) => {
+                    await onRefresh();
+                    onNotice(msg);
+                  }}
+                  onSuspensionUpdated={async (_teacher, msg) => {
+                    await onRefresh();
+                    onNotice(msg);
+                  }}
+                  onError={onError}
+                />
+              ))}
             </div>
           )}
         </div>
@@ -1339,12 +1020,33 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                   alt={previewDoc.entry.originalName}
                   className="max-w-full max-h-full object-contain rounded-lg border border-brand-navy/10 bg-white"
                 />
-              ) : (
+              ) : previewDoc.contentType.startsWith('video/') ? (
+                <video
+                  controls
+                  src={previewDoc.objectUrl}
+                  className="max-w-full max-h-full rounded-lg border border-brand-navy/10 bg-brand-navy"
+                />
+              ) : previewDoc.contentType === 'application/pdf' ? (
                 <iframe
                   src={previewDoc.objectUrl}
                   title={previewDoc.entry.originalName}
                   className="w-full h-full rounded-lg border border-brand-navy/10 bg-white"
                 />
+              ) : (
+                <div className="max-w-md text-center bg-white p-6 rounded-xl border border-brand-navy/15 space-y-3">
+                  <FileText className="w-10 h-10 text-brand-gold mx-auto" />
+                  <p className="font-serif text-lg font-bold text-brand-navy">{previewDoc.entry.originalName}</p>
+                  <p className="text-xs text-brand-navy/70">
+                    Word documents ({previewDoc.contentType}) open best after downloading to your device.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadDocument(previewDoc.entry)}
+                    className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-4 py-2 rounded-lg text-xs font-semibold"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Document
+                  </button>
+                </div>
               )}
             </div>
           </div>

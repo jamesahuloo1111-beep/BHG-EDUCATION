@@ -90,10 +90,39 @@ export interface TeacherAssignedSubject {
 
 export type TeacherVerificationStatus = 'Pending Verification' | 'Verified' | 'Rejected';
 
+export type TeacherApplicationStatus =
+  | 'Pending Review'
+  | 'Under Review'
+  | 'Approved'
+  | 'Rejected'
+  | 'Additional Information Required';
+
+export type TeacherDocumentMimeType =
+  | 'application/pdf'
+  | 'application/msword'
+  | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/webp'
+  | 'video/mp4'
+  | 'video/quicktime'
+  | 'video/webm';
+
 export interface TeacherDocumentRef {
   id: string;
   originalName: string;
-  mimeType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  mimeType: TeacherDocumentMimeType;
+  sizeBytes: number;
+  uploadedAt: string;
+  verified?: boolean;
+  kind?: 'cv' | 'photo' | 'video' | 'certificate';
+}
+
+export interface TeacherMediaAssetRef {
+  id: string;
+  kind: 'cv' | 'photo' | 'video';
+  originalName: string;
+  mimeType: TeacherDocumentMimeType;
   sizeBytes: number;
   uploadedAt: string;
   verified?: boolean;
@@ -108,14 +137,22 @@ export interface TeacherApplication {
   phone: string;
   location: string;
   gender?: string;
+  highestQualification?: string;
   schoolOrInstitution: string;
+  courseOfStudy?: string;
+  professionalCertificates?: string;
   educationalLevels: LevelTrack[];
+  classesTaught?: string[];
   subjectsTaught: TeacherAssignedSubject[];
   yearsExperience: number;
   experienceSummary: string;
   qualifications: string;
+  profilePhoto?: TeacherMediaAssetRef;
+  cvDocument?: TeacherMediaAssetRef;
+  introVideo?: TeacherMediaAssetRef;
   documents: TeacherDocumentRef[];
   status: TeacherVerificationStatus;
+  applicationStatus?: TeacherApplicationStatus;
   documentsVerified: boolean;
   infoRequestedNote?: string;
   applicantResponse?: string;
@@ -611,7 +648,7 @@ export interface SubmittedDocumentEntry {
   applicantName: string;
   applicantEmail: string;
   originalName: string;
-  mimeType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  mimeType: TeacherDocumentMimeType;
   sizeBytes: number;
   uploadedAt: string;
   verified?: boolean;

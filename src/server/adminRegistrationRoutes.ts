@@ -307,6 +307,38 @@ export function registerAdminRegistrationRoutes(
     // Unified Submitted Documents (Teacher Applications + Student Documents)
     const documents: SubmittedDocumentEntry[] = [];
     for (const appRecord of db.teacherApplications) {
+      const typedAssets: Array<{
+        asset: NonNullable<typeof appRecord.cvDocument>;
+        category: string;
+      }> = [];
+      if (appRecord.cvDocument) {
+        typedAssets.push({ asset: appRecord.cvDocument, category: 'Teacher Curriculum Vitae (CV)' });
+      }
+      if (appRecord.profilePhoto) {
+        typedAssets.push({ asset: appRecord.profilePhoto, category: 'Teacher Profile Photograph' });
+      }
+      if (appRecord.introVideo) {
+        typedAssets.push({ asset: appRecord.introVideo, category: 'Teacher Introduction Video' });
+      }
+      for (const { asset, category } of typedAssets) {
+        documents.push({
+          id: asset.id,
+          ownerType: 'teacher',
+          ownerUserId: appRecord.userId,
+          applicationId: appRecord.id,
+          applicantName: appRecord.fullName,
+          applicantEmail: appRecord.email,
+          originalName: asset.originalName,
+          mimeType: asset.mimeType,
+          sizeBytes: asset.sizeBytes,
+          uploadedAt: asset.uploadedAt,
+          verified: Boolean(asset.verified || appRecord.documentsVerified),
+          category,
+          downloadPath: `/api/teacher-applications/${encodeURIComponent(appRecord.id)}/media/${encodeURIComponent(
+            asset.id
+          )}`,
+        });
+      }
       for (const doc of appRecord.documents) {
         const pubDoc: TeacherDocumentRef = {
           id: doc.id,
@@ -328,7 +360,7 @@ export function registerAdminRegistrationRoutes(
           sizeBytes: pubDoc.sizeBytes,
           uploadedAt: pubDoc.uploadedAt,
           verified: Boolean(pubDoc.verified || appRecord.documentsVerified),
-          category: 'Teacher Verification Document',
+          category: 'Teacher Supporting Certificate',
           downloadPath: `/api/teacher-applications/${encodeURIComponent(appRecord.id)}/documents/${encodeURIComponent(
             pubDoc.id
           )}`,

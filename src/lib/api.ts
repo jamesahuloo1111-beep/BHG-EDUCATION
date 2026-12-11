@@ -39,6 +39,7 @@ import type {
   TeacherApplication,
   TeacherAssignedSubject,
   TeacherDashboardData,
+  TeacherMediaAssetRef,
   VirtualClassroom,
 } from '../types/lms';
 
@@ -932,6 +933,90 @@ export const api = {
       method: 'DELETE',
     }),
 
+  initTeacherUploadSession: (email: string) =>
+    apiFetch<{
+      uploadSessionId: string;
+      uploadToken: string;
+      limits: {
+        photoBytes: number;
+        cvBytes: number;
+        videoBytes: number;
+        certificateBytes: number;
+      };
+    }>('/api/teacher-applications/upload-session', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  uploadTeacherFileChunked: async (params: {
+    uploadToken: string;
+    slot: 'photo' | 'cv' | 'video' | 'certificate';
+    file: File;
+    fileKey?: string;
+    onProgress?: (percent: number) => void;
+  }): Promise<{ receiptToken: string; asset: TeacherMediaAssetRef }> => {
+    const CHUNK_BYTES = 1_200_000; // 1.2 MB binary (~1.6 MB base64 JSON, safe for Vercel 4.5 MB limit)
+    const { uploadToken, slot, file, onProgress } = params;
+    const fileKey =
+      params.fileKey ||
+      `${slot}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_BYTES));
+
+    const readBlobAsBase64 = (blob: Blob): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          const commaIdx = result.indexOf(',');
+          if (commaIdx === -1) {
+            reject(new Error(`Unable to encode "${file.name}".`));
+            return;
+          }
+          resolve(result.slice(commaIdx + 1));
+        };
+        reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
+        reader.readAsDataURL(blob);
+      });
+
+    let lastRes:
+      | { ok: true; completed: false; receivedChunk: number }
+      | { ok: true; completed: true; receiptToken: string; asset: TeacherMediaAssetRef }
+      | null = null;
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * CHUNK_BYTES;
+      const end = Math.min(file.size, start + CHUNK_BYTES);
+      const slice = file.slice(start, end);
+      const base64Chunk = await readBlobAsBase64(slice);
+
+      lastRes = await apiFetch<
+        | { ok: true; completed: false; receivedChunk: number }
+        | { ok: true; completed: true; receiptToken: string; asset: TeacherMediaAssetRef }
+      >('/api/teacher-applications/upload-chunk', {
+        method: 'POST',
+        body: JSON.stringify({
+          uploadToken,
+          slot,
+          fileKey,
+          originalName: file.name,
+          mimeType: file.type || '',
+          chunkIndex,
+          totalChunks,
+          base64Chunk,
+        }),
+      });
+
+      if (onProgress) {
+        onProgress(Math.round(((chunkIndex + 1) / totalChunks) * 100));
+      }
+    }
+
+    if (!lastRes || !lastRes.completed || !lastRes.receiptToken) {
+      throw new Error(`Upload did not complete for "${file.name}". Please try again.`);
+    }
+    return { receiptToken: lastRes.receiptToken, asset: lastRes.asset };
+  },
+
   submitTeacherApplication: (body: {
     fullName: string;
     email: string;
@@ -939,13 +1024,25 @@ export const api = {
     phone: string;
     location: string;
     gender?: string;
+    highestQualification?: string;
     schoolOrInstitution: string;
+    courseOfStudy?: string;
+    professionalCertificates?: string;
     educationalLevels: LevelTrack[];
+    classesTaught?: string[];
     subjectsTaught: TeacherAssignedSubject[];
     yearsExperience: number;
     experienceSummary: string;
-    qualifications: string;
-    documents: Array<{
+    qualifications?: string;
+    uploadToken?: string;
+    photoReceipt?: string;
+    cvReceipt?: string;
+    videoReceipt?: string;
+    certificateReceipts?: string[];
+    profilePhoto?: { originalName: string; mimeType: string; base64Data: string };
+    cvDocument?: { originalName: string; mimeType: string; base64Data: string };
+    introVideo?: { originalName: string; mimeType: string; base64Data: string };
+    documents?: Array<{
       originalName: string;
       mimeType: string;
       base64Data: string;
@@ -974,6 +1071,17 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  getTeacherMediaAccess: (appId: string, mediaId: string) =>
+    apiFetch<{
+      streamUrl: string;
+      downloadUrl: string;
+      mimeType: string;
+      originalName: string;
+      sizeBytes: number;
+    }>(`/api/teacher-applications/${encodeURIComponent(appId)}/media/${encodeURIComponent(mediaId)}/access`, {
+      cache: 'no-store',
+    }),
+
   getAdminTeacherApplications: () =>
     apiFetch<{ applications: TeacherApplication[]; teachers: PublicUser[] }>('/api/admin/teacher-applications', {
       cache: 'no-store',
@@ -982,7 +1090,7 @@ export const api = {
   reviewTeacherApplication: (
     appId: string,
     body: {
-      action: 'verify_documents' | 'request_info' | 'approve' | 'reject' | 'mark_pending';
+      action: 'verify_documents' | 'mark_under_review' | 'request_info' | 'approve' | 'reject' | 'mark_pending';
       documentsVerified?: boolean;
       infoRequestedNote?: string;
       adminNote?: string;
@@ -1044,6 +1152,13 @@ export const api = {
   downloadTeacherDocumentBlob: async (appId: string, docId: string, filename: string): Promise<void> => {
     await api.downloadProtectedDocument(
       `/api/teacher-applications/${encodeURIComponent(appId)}/documents/${encodeURIComponent(docId)}`,
+      filename
+    );
+  },
+
+  downloadTeacherMediaBlob: async (appId: string, mediaId: string, filename: string): Promise<void> => {
+    await api.downloadProtectedDocument(
+      `/api/teacher-applications/${encodeURIComponent(appId)}/media/${encodeURIComponent(mediaId)}`,
       filename
     );
   },

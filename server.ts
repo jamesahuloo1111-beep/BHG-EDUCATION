@@ -36,6 +36,7 @@ import {
   type StoredPasswordResetRecord,
   type StoredTeacherApplication,
   type StoredTeacherDocument,
+  type StoredTeacherMediaAsset,
 } from './src/server/db.ts';
 import { getGeminiClient } from './src/server/gemini.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './src/server/mailer.ts';
@@ -43,6 +44,22 @@ import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
 import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationRoutes.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
+import {
+  createTeacherUploadSessionToken,
+  MAX_CERT_BYTES,
+  MAX_CV_BYTES,
+  MAX_PHOTO_BYTES,
+  MAX_VIDEO_BYTES,
+  sendProtectedTeacherMedia,
+  signMediaStreamToken,
+  storeStagedChunkAndMaybeFinalize,
+  validateAndPersistInlineTeacherFile,
+  verifyMediaStreamToken,
+  verifyStagedMediaReceipt,
+  verifyTeacherUploadSessionToken,
+  type TeacherUploadSlot,
+} from './src/server/teacherMedia.ts';
+import { resolveTeacherApplicationStatus } from './src/lib/teacherApplicationStatus.ts';
 import {
   getCourseCategory,
   getElectivesForTrack,
@@ -89,9 +106,11 @@ import type {
   RoutineSlot,
   ShsProgramme,
   TeacherApplication,
+  TeacherApplicationStatus,
   TeacherAssignedSubject,
   TeacherDashboardData,
   TeacherDocumentRef,
+  TeacherMediaAssetRef,
   TeacherSubjectStudentsGroup,
   TeacherVerificationStatus,
   UserRole,
@@ -532,7 +551,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   app.use('/api/admin/ai-classroom-voice', express.json({ limit: '8mb' }));
   app.use('/api/admin/documents', express.json({ limit: '16mb' }));
   app.use('/api/classrooms', express.json({ limit: '10mb' }));
-  app.use('/api/teacher-applications', express.json({ limit: '16mb' }));
+  app.use('/api/teacher-applications', express.json({ limit: '45mb' }));
   app.use('/api/teacher/ai-generate-questions', express.json({ limit: '24mb' }));
   app.use(express.json({ limit: '1mb' }));
 
@@ -3306,136 +3325,168 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   });
 
   // --- Teacher Application, Verification & Suspension System ---
-  const DOCS_DIR = path.join(resolveWritableDataDir(), 'teacher-docs');
-
-  function ensureDocsDir(): void {
-    if (!fs.existsSync(DOCS_DIR)) {
-      fs.mkdirSync(DOCS_DIR, { recursive: true });
-    }
-  }
-
-  function resolveSafeDocPath(storageFileName: string): string {
-    const clean = path.basename(storageFileName);
-    if (!clean || clean !== storageFileName || clean.includes('..')) {
-      throw new Error('Invalid document path.');
-    }
-    const resolved = path.resolve(DOCS_DIR, clean);
-    if (!resolved.startsWith(`${DOCS_DIR}${path.sep}`)) {
-      throw new Error('Invalid document storage reference.');
-    }
-    return resolved;
-  }
-
   async function validateAndSaveDocuments(rawDocs: unknown): Promise<{ docs: StoredTeacherDocument[]; error?: string }> {
     if (!Array.isArray(rawDocs) || rawDocs.length === 0) {
       return { docs: [] };
     }
     if (rawDocs.length > 4) {
-      return { docs: [], error: 'You can upload at most 4 supporting documents per submission.' };
+      return { docs: [], error: 'You can upload at most 4 additional supporting certificates per submission.' };
     }
 
-    ensureDocsDir();
     const saved: StoredTeacherDocument[] = [];
-    const allowedMimes = new Set<'application/pdf' | 'image/png' | 'image/jpeg'>([
-      'application/pdf',
-      'image/png',
-      'image/jpeg',
-    ]);
-
     for (const item of rawDocs) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      const originalName = sanitizeText(rec.originalName, 140).replace(/[^\w.\-\s()]/g, '_') || 'document';
-      const mimeTypeRaw = sanitizeText(rec.mimeType, 40).toLowerCase();
-      const normalizedMime = (mimeTypeRaw === 'image/jpg' ? 'image/jpeg' : mimeTypeRaw) as
-        | 'application/pdf'
-        | 'image/png'
-        | 'image/jpeg';
-
-      if (!allowedMimes.has(normalizedMime)) {
-        return { docs: [], error: `Unsupported file type for "${originalName}". Upload PDF, PNG, or JPG files only.` };
+      const persisted = await validateAndPersistInlineTeacherFile('certificate', item);
+      if ('error' in persisted) {
+        return { docs: [], error: persisted.error };
       }
-
-      const b64 = typeof rec.base64Data === 'string' ? rec.base64Data.trim() : '';
-      if (!b64 || !/^[A-Za-z0-9+/=]+$/.test(b64)) {
-        return { docs: [], error: `Invalid file encoding for "${originalName}".` };
-      }
-
-      const buf = Buffer.from(b64, 'base64');
-      if (buf.length < 16 || buf.length > 3 * 1024 * 1024) {
-        return { docs: [], error: `"${originalName}" must be under 3 MB.` };
-      }
-
-      // Verify magic bytes match declared MIME type
-      const isPdf = buf.subarray(0, 5).toString('ascii') === '%PDF-';
-      const isPng =
-        buf.length >= 8 &&
-        buf[0] === 0x89 &&
-        buf[1] === 0x50 &&
-        buf[2] === 0x4e &&
-        buf[3] === 0x47;
-      const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-
-      if (
-        (normalizedMime === 'application/pdf' && !isPdf) ||
-        (normalizedMime === 'image/png' && !isPng) ||
-        (normalizedMime === 'image/jpeg' && !isJpeg)
-      ) {
-        return { docs: [], error: `"${originalName}" file signature does not match ${normalizedMime}.` };
-      }
-
-      const ext = normalizedMime === 'application/pdf' ? 'pdf' : normalizedMime === 'image/png' ? 'png' : 'jpg';
-      const docId = `doc_${crypto.randomUUID()}`;
-      const storageFileName = `${docId}.${ext}`;
-      const targetPath = resolveSafeDocPath(storageFileName);
-      fs.writeFileSync(targetPath, buf);
-      if (isRemoteStorageConfigured()) {
-        const persisted = await savePersistedBlob('teacher-docs', storageFileName, buf);
-        if (!persisted) {
-          try {
-            fs.unlinkSync(targetPath);
-          } catch {
-            // ignore cleanup failure
-          }
-          return {
-            docs: [],
-            error: `Unable to save "${originalName}" to persistent cloud storage. Please try again.`,
-          };
-        }
-      }
-
-      saved.push({
-        id: docId,
-        originalName,
-        mimeType: normalizedMime,
-        sizeBytes: buf.length,
-        uploadedAt: new Date().toISOString(),
-        verified: false,
-        storageFileName,
-      });
+      saved.push(persisted.asset);
     }
 
     return { docs: saved };
   }
 
-  function toPublicTeacherApplication(app: StoredTeacherApplication): TeacherApplication {
+  function stripStoredMedia(asset?: StoredTeacherMediaAsset): TeacherMediaAssetRef | undefined {
+    if (!asset) return undefined;
+    const { storageFileName: _s, ...pub } = asset;
+    return pub;
+  }
+
+  function toPublicTeacherApplication(appRecord: StoredTeacherApplication): TeacherApplication {
     return {
-      ...app,
-      documents: app.documents.map(({ storageFileName: _s, ...pubDoc }): TeacherDocumentRef => pubDoc),
+      ...appRecord,
+      applicationStatus: resolveTeacherApplicationStatus(appRecord),
+      profilePhoto: stripStoredMedia(appRecord.profilePhoto),
+      cvDocument: stripStoredMedia(appRecord.cvDocument),
+      introVideo: stripStoredMedia(appRecord.introVideo),
+      documents: appRecord.documents.map(({ storageFileName: _s, ...pubDoc }): TeacherDocumentRef => pubDoc),
     };
   }
 
+  function findStoredMediaOnApplication(
+    appRecord: StoredTeacherApplication,
+    mediaId: string
+  ): { originalName: string; mimeType: string; storageFileName: string; sizeBytes: number } | null {
+    if (appRecord.profilePhoto?.id === mediaId) return appRecord.profilePhoto;
+    if (appRecord.cvDocument?.id === mediaId) return appRecord.cvDocument;
+    if (appRecord.introVideo?.id === mediaId) return appRecord.introVideo;
+    const doc = appRecord.documents.find((d) => d.id === mediaId);
+    if (doc) return doc;
+    return null;
+  }
+
+  app.post('/api/teacher-applications/upload-session', (req, res) => {
+    if (!checkRateLimit(`teacher-upload-init:${getClientIp(req)}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many upload session requests. Please wait a few minutes and try again.' });
+      return;
+    }
+    const email = sanitizeText(req.body?.email, 120).toLowerCase();
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address before uploading files.' });
+      return;
+    }
+    const db = getDb();
+    if (
+      db.users.some((u) => u.email.toLowerCase() === email) ||
+      db.teacherApplications.some((a) => a.email.toLowerCase() === email)
+    ) {
+      res.status(409).json({
+        error: 'An application or account with this email already exists. Please sign in to check your application status.',
+      });
+      return;
+    }
+    const { uploadSessionId, uploadToken } = createTeacherUploadSessionToken(email);
+    res.json({
+      uploadSessionId,
+      uploadToken,
+      limits: {
+        photoBytes: MAX_PHOTO_BYTES,
+        cvBytes: MAX_CV_BYTES,
+        videoBytes: MAX_VIDEO_BYTES,
+        certificateBytes: MAX_CERT_BYTES,
+      },
+    });
+  });
+
+  app.post('/api/teacher-applications/upload-chunk', async (req, res) => {
+    if (!checkRateLimit(`teacher-upload-chunk:${getClientIp(req)}`, 180, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many upload requests. Please wait a moment and try again.' });
+      return;
+    }
+    const uploadToken = typeof req.body?.uploadToken === 'string' ? req.body.uploadToken : '';
+    const session = verifyTeacherUploadSessionToken(uploadToken);
+    if (!session) {
+      res.status(401).json({ error: 'Upload session expired or invalid. Please retry submitting your application.' });
+      return;
+    }
+
+    const slot = sanitizeText(req.body?.slot, 20) as TeacherUploadSlot;
+    if (!['photo', 'cv', 'video', 'certificate'].includes(slot)) {
+      res.status(400).json({ error: 'Invalid upload file slot.' });
+      return;
+    }
+    const fileKey = sanitizeText(req.body?.fileKey, 48);
+    const originalName = sanitizeText(req.body?.originalName, 140) || 'upload';
+    const mimeType = sanitizeText(req.body?.mimeType, 120);
+    const chunkIndex = Number(req.body?.chunkIndex);
+    const totalChunks = Number(req.body?.totalChunks);
+    const base64Chunk = typeof req.body?.base64Chunk === 'string' ? req.body.base64Chunk.trim() : '';
+
+    const result = await storeStagedChunkAndMaybeFinalize({
+      uploadSessionId: session.uploadSessionId,
+      slot,
+      fileKey,
+      originalName,
+      rawMimeType: mimeType,
+      chunkIndex,
+      totalChunks,
+      base64Chunk,
+    });
+
+    if ('error' in result) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    if ('receivedChunk' in result) {
+      res.json({ ok: true, completed: false, receivedChunk: result.receivedChunk });
+      return;
+    }
+
+    const { storageFileName: _s, ...pubAsset } = result.asset;
+    res.json({
+      ok: true,
+      completed: true,
+      receiptToken: result.receiptToken,
+      asset: pubAsset,
+    });
+  });
+
   app.post('/api/teacher-applications', async (req, res) => {
+    if (!checkRateLimit(`teacher-apply:${getClientIp(req)}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many application attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+
     const fullName = sanitizeText(req.body?.fullName, 100);
     const email = sanitizeText(req.body?.email, 120).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const phone = sanitizeText(req.body?.phone, 40);
     const location = sanitizeText(req.body?.location, 120);
-    const gender = sanitizeText(req.body?.gender, 30) || undefined;
+    const genderRaw = sanitizeText(req.body?.gender, 30);
+    const gender = genderRaw && genderRaw !== 'Prefer not to say' ? genderRaw : undefined;
+    const highestQualification = sanitizeText(req.body?.highestQualification, 140);
     const schoolOrInstitution = sanitizeText(req.body?.schoolOrInstitution, 140);
+    const courseOfStudy = sanitizeText(req.body?.courseOfStudy, 140);
+    const professionalCertificates = sanitizeText(req.body?.professionalCertificates, 400) || undefined;
     const yearsExperience = Math.max(0, Math.min(60, Number(req.body?.yearsExperience) || 0));
-    const experienceSummary = sanitizeText(req.body?.experienceSummary, 1500);
-    const qualifications = sanitizeText(req.body?.qualifications, 400);
+    const experienceSummary = sanitizeText(req.body?.experienceSummary, 2000);
+    const rawQualifications = sanitizeText(req.body?.qualifications, 400);
+    const qualifications =
+      rawQualifications ||
+      [highestQualification, courseOfStudy ? `in ${courseOfStudy}` : '', professionalCertificates]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 400);
 
     if (fullName.length < 2) {
       res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
@@ -3454,18 +3505,30 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       return;
     }
     if (location.length < 2 || schoolOrInstitution.length < 2) {
-      res.status(400).json({ error: 'Please enter your residential location and school or institution.' });
+      res.status(400).json({ error: 'Please enter your residential location and institution attended.' });
       return;
     }
-    if (qualifications.length < 3 || experienceSummary.length < 10) {
-      res.status(400).json({ error: 'Please describe your qualifications and teaching experience.' });
+    if (highestQualification.length < 2 && qualifications.length < 3) {
+      res.status(400).json({ error: 'Please specify your highest educational qualification.' });
+      return;
+    }
+    if (courseOfStudy.length < 2 && rawQualifications.length < 3) {
+      res.status(400).json({ error: 'Please enter your course of study.' });
+      return;
+    }
+    if (experienceSummary.length < 10) {
+      res.status(400).json({ error: 'Please describe your teaching experience (at least 10 characters).' });
       return;
     }
 
     const db = getDb();
-    if (db.users.some((u) => u.email === email)) {
+    if (
+      db.users.some((u) => u.email.toLowerCase() === email) ||
+      db.teacherApplications.some((a) => a.email.toLowerCase() === email) ||
+      (db.adminConfig?.claimedEmail && db.adminConfig.claimedEmail.toLowerCase() === email)
+    ) {
       res.status(409).json({
-        error: 'An account with this email already exists. Please sign in to check your application status.',
+        error: 'An account or application with this email already exists. Please sign in to check your application status.',
       });
       return;
     }
@@ -3486,16 +3549,114 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       new Set<LevelTrack>([...rawLevels, ...subjectsTaught.map((s) => s.level)])
     );
 
-    const docResult = await validateAndSaveDocuments(req.body?.documents);
-    if (docResult.error) {
-      res.status(400).json({ error: docResult.error });
-      return;
-    }
-    if (docResult.docs.length === 0) {
+    const classesTaught: string[] = Array.isArray(req.body?.classesTaught)
+      ? Array.from(
+          new Set<string>(
+            req.body.classesTaught
+              .map((c: unknown) => sanitizeText(c, 40))
+              .filter((c: string) => c.length > 0)
+          )
+        ).slice(0, 20)
+      : [];
+
+    // Resolve staged upload session receipts OR inline base64 files
+    const uploadToken = typeof req.body?.uploadToken === 'string' ? req.body.uploadToken : '';
+    const verifiedUploadSession = uploadToken ? verifyTeacherUploadSessionToken(uploadToken) : null;
+    if (uploadToken && (!verifiedUploadSession || verifiedUploadSession.email !== email)) {
       res.status(400).json({
-        error: 'Please upload at least 1 supporting document (CV, degree/diploma certificate, or NTC license in PDF, PNG, or JPG).',
+        error: 'Upload session does not match your email address or has expired. Please retry submitting your application.',
       });
       return;
+    }
+
+    let profilePhoto: StoredTeacherMediaAsset | undefined;
+    if (typeof req.body?.photoReceipt === 'string' && verifiedUploadSession) {
+      const rec = verifyStagedMediaReceipt(req.body.photoReceipt, verifiedUploadSession.uploadSessionId, 'photo');
+      if (!rec) {
+        res.status(400).json({ error: 'Invalid or expired photograph upload receipt. Please re-upload your photograph.' });
+        return;
+      }
+      profilePhoto = { ...rec, kind: 'photo' };
+    } else if (req.body?.profilePhoto) {
+      const resPhoto = await validateAndPersistInlineTeacherFile('photo', req.body.profilePhoto);
+      if ('error' in resPhoto) {
+        res.status(400).json({ error: resPhoto.error });
+        return;
+      }
+      profilePhoto = { ...resPhoto.asset, kind: 'photo' };
+    }
+
+    let cvDocument: StoredTeacherMediaAsset | undefined;
+    if (typeof req.body?.cvReceipt === 'string' && verifiedUploadSession) {
+      const rec = verifyStagedMediaReceipt(req.body.cvReceipt, verifiedUploadSession.uploadSessionId, 'cv');
+      if (!rec) {
+        res.status(400).json({ error: 'Invalid or expired CV upload receipt. Please re-upload your CV.' });
+        return;
+      }
+      cvDocument = { ...rec, kind: 'cv' };
+    } else if (req.body?.cvDocument) {
+      const resCv = await validateAndPersistInlineTeacherFile('cv', req.body.cvDocument);
+      if ('error' in resCv) {
+        res.status(400).json({ error: resCv.error });
+        return;
+      }
+      cvDocument = { ...resCv.asset, kind: 'cv' };
+    }
+
+    let introVideo: StoredTeacherMediaAsset | undefined;
+    if (typeof req.body?.videoReceipt === 'string' && verifiedUploadSession) {
+      const rec = verifyStagedMediaReceipt(req.body.videoReceipt, verifiedUploadSession.uploadSessionId, 'video');
+      if (!rec) {
+        res.status(400).json({ error: 'Invalid or expired introduction video receipt. Please re-upload your video.' });
+        return;
+      }
+      introVideo = { ...rec, kind: 'video' };
+    } else if (req.body?.introVideo) {
+      const resVid = await validateAndPersistInlineTeacherFile('video', req.body.introVideo);
+      if ('error' in resVid) {
+        res.status(400).json({ error: resVid.error });
+        return;
+      }
+      introVideo = { ...resVid.asset, kind: 'video' };
+    }
+
+    if (!profilePhoto) {
+      res.status(400).json({
+        error: 'Please upload a clear, recent professional photograph (JPG, JPEG, PNG, or WEBP).',
+      });
+      return;
+    }
+    if (!cvDocument) {
+      res.status(400).json({
+        error: 'Please upload your Curriculum Vitae (CV) in PDF, DOC, or DOCX format.',
+      });
+      return;
+    }
+    if (!introVideo) {
+      res.status(400).json({
+        error: 'Please upload your 1–2 minute teacher introduction video (MP4, MOV, or WEBM).',
+      });
+      return;
+    }
+
+    const extraDocs: StoredTeacherDocument[] = [];
+    if (Array.isArray(req.body?.certificateReceipts) && verifiedUploadSession) {
+      for (const token of req.body.certificateReceipts.slice(0, 4)) {
+        if (typeof token !== 'string') continue;
+        const rec = verifyStagedMediaReceipt(token, verifiedUploadSession.uploadSessionId, 'certificate');
+        if (!rec) {
+          res.status(400).json({ error: 'Invalid or expired supporting certificate receipt.' });
+          return;
+        }
+        extraDocs.push(rec);
+      }
+    } else if (Array.isArray(req.body?.documents) && req.body.documents.length > 0) {
+      const docResult = await validateAndSaveDocuments(req.body.documents);
+      if (docResult.error) {
+        res.status(400).json({ error: docResult.error });
+        return;
+      }
+      extraDocs.push(...docResult.docs);
     }
 
     const nowIso = new Date().toISOString();
@@ -3537,14 +3698,22 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       phone,
       location,
       gender,
+      highestQualification: highestQualification || undefined,
       schoolOrInstitution,
+      courseOfStudy: courseOfStudy || undefined,
+      professionalCertificates,
       educationalLevels: derivedLevels,
+      classesTaught: classesTaught.length > 0 ? classesTaught : undefined,
       subjectsTaught,
       yearsExperience,
       experienceSummary,
       qualifications,
-      documents: docResult.docs,
+      profilePhoto,
+      cvDocument,
+      introVideo,
+      documents: extraDocs,
       status: 'Pending Verification',
+      applicationStatus: 'Pending Review',
       documentsVerified: false,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -3555,25 +3724,21 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     pushAdminNotification(db, {
       type: 'teacher_applied',
       title: 'New Teacher Application Submitted',
-      message: `${fullName} applied to teach ${derivedSpec} (${docResult.docs.length} supporting document${
-        docResult.docs.length === 1 ? '' : 's'
-      }).`,
+      message: `${fullName} applied to teach ${derivedSpec} with CV, profile photograph, and introduction video.`,
       targetType: 'teacher',
       targetId: applicationId,
       applicantName: fullName,
       applicantEmail: email,
     });
-    if (docResult.docs.length > 0) {
-      pushAdminNotification(db, {
-        type: 'document_submitted',
-        title: 'Teacher Credentials Uploaded',
-        message: `${fullName} uploaded ${docResult.docs.map((d) => d.originalName).join(', ')}.`,
-        targetType: 'document',
-        targetId: docResult.docs[0].id,
-        applicantName: fullName,
-        applicantEmail: email,
-      });
-    }
+    pushAdminNotification(db, {
+      type: 'document_submitted',
+      title: 'Teacher Recruitment Files Uploaded',
+      message: `${fullName} uploaded CV (${cvDocument.originalName}), photo, and introduction video (${introVideo.originalName}).`,
+      targetType: 'document',
+      targetId: cvDocument.id,
+      applicantName: fullName,
+      applicantEmail: email,
+    });
     saveDb(db);
 
     const pubUser = enrichPublicUser(newUser, db.courses);
@@ -3654,6 +3819,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         applicantEmail: appRecord.email,
       });
     }
+    if (resolveTeacherApplicationStatus(appRecord) === 'Additional Information Required') {
+      appRecord.applicationStatus = 'Pending Review';
+      appRecord.status = 'Pending Verification';
+    }
     appRecord.updatedAt = new Date().toISOString();
     saveDb(db);
 
@@ -3663,57 +3832,97 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     });
   });
 
-  app.get('/api/teacher-applications/:appId/documents/:docId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.get(
+    '/api/teacher-applications/:appId/media/:mediaId/access',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const db = getDb();
+      const appId = paramStr(req.params.appId);
+      const mediaId = paramStr(req.params.mediaId);
+      const appRecord = db.teacherApplications.find((a) => a.id === appId);
+      if (!appRecord) {
+        res.status(404).json({ error: 'Teacher application not found.' });
+        return;
+      }
+      const session = req.authUser!;
+      if (session.role !== 'admin' && session.userId !== appRecord.userId) {
+        res.status(403).json({ error: 'Access denied to applicant media.' });
+        return;
+      }
+      const asset = findStoredMediaOnApplication(appRecord, mediaId);
+      if (!asset) {
+        res.status(404).json({ error: 'Requested file was not found on this application.' });
+        return;
+      }
+      const streamToken = signMediaStreamToken({
+        appId: appRecord.id,
+        mediaId,
+        userId: session.userId,
+      });
+      const basePath = `/api/teacher-applications/${encodeURIComponent(appRecord.id)}/media/${encodeURIComponent(mediaId)}`;
+      res.json({
+        streamUrl: `${basePath}?inline=1&streamToken=${encodeURIComponent(streamToken)}`,
+        downloadUrl: `${basePath}?streamToken=${encodeURIComponent(streamToken)}`,
+        mimeType: asset.mimeType,
+        originalName: asset.originalName,
+        sizeBytes: asset.sizeBytes,
+      });
+    }
+  );
+
+  async function handleProtectedTeacherMediaRequest(req: Request, res: Response): Promise<void> {
     const db = getDb();
-    const appRecord = db.teacherApplications.find((a) => a.id === req.params.appId);
+    const appId = paramStr(req.params.appId);
+    const mediaId = paramStr(req.params.mediaId || req.params.docId);
+    const appRecord = db.teacherApplications.find((a) => a.id === appId);
     if (!appRecord) {
       res.status(404).json({ error: 'Teacher application not found.' });
       return;
     }
 
-    const session = req.authUser!;
-    if (session.role !== 'admin' && session.userId !== appRecord.userId) {
-      res.status(403).json({ error: 'Access denied to supporting document.' });
+    const session = extractBearer(req);
+    const streamToken = typeof req.query.streamToken === 'string' ? req.query.streamToken : '';
+    const hasScopedStreamToken = streamToken ? verifyMediaStreamToken(streamToken, appRecord.id, mediaId) : false;
+
+    if (!session && !hasScopedStreamToken) {
+      res.status(401).json({ error: 'Authentication required to access applicant files.' });
+      return;
+    }
+    if (!hasScopedStreamToken && session && session.role !== 'admin' && session.userId !== appRecord.userId) {
+      res.status(403).json({ error: 'Access denied to applicant files.' });
       return;
     }
 
-    const doc = appRecord.documents.find((d) => d.id === req.params.docId);
-    if (!doc) {
-      res.status(404).json({ error: 'Document not found.' });
+    const asset = findStoredMediaOnApplication(appRecord, mediaId);
+    if (!asset) {
+      res.status(404).json({ error: 'Requested file not found.' });
       return;
     }
 
     try {
-      const safePath = resolveSafeDocPath(doc.storageFileName);
-      const safeFileName = doc.originalName.replace(/["\\\r\n]/g, '_');
-      const disposition = req.query.inline === '1' ? 'inline' : 'attachment';
-      res.setHeader('Content-Type', doc.mimeType);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Disposition', `${disposition}; filename="${safeFileName}"`);
-
-      if (fs.existsSync(safePath)) {
-        res.sendFile(safePath);
-        return;
-      }
-
-      const remoteBuf = await loadPersistedBlob('teacher-docs', doc.storageFileName);
-      if (remoteBuf) {
-        res.send(remoteBuf);
-        return;
-      }
-
-      res.status(404).json({ error: 'Document file no longer exists on server.' });
+      await sendProtectedTeacherMedia(req, res, asset);
     } catch {
-      res.status(400).json({ error: 'Invalid document reference.' });
+      res.status(400).json({ error: 'Invalid file reference.' });
     }
-  });
+  }
+
+  app.get('/api/teacher-applications/:appId/media/:mediaId', handleProtectedTeacherMediaRequest);
+  app.get('/api/teacher-applications/:appId/documents/:docId', handleProtectedTeacherMediaRequest);
 
   app.get('/api/admin/teacher-applications', requireAdmin, (_req, res) => {
     const db = getDb();
+    const statusPriority: Record<TeacherApplicationStatus, number> = {
+      'Pending Review': 0,
+      'Under Review': 1,
+      'Additional Information Required': 2,
+      Approved: 3,
+      Rejected: 4,
+    };
     const applications = [...db.teacherApplications]
       .sort((a, b) => {
-        const order = { 'Pending Verification': 0, Verified: 1, Rejected: 2 };
-        const diff = order[a.status] - order[b.status];
+        const diff =
+          statusPriority[resolveTeacherApplicationStatus(a)] -
+          statusPriority[resolveTeacherApplicationStatus(b)];
         if (diff !== 0) return diff;
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       })
@@ -3729,9 +3938,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
   app.patch('/api/admin/teacher-applications/:appId', requireAdmin, (req: AuthenticatedRequest, res) => {
     const action = sanitizeText(req.body?.action, 30);
-    if (!['verify_documents', 'request_info', 'approve', 'reject', 'mark_pending'].includes(action)) {
+    if (
+      !['verify_documents', 'mark_under_review', 'request_info', 'approve', 'reject', 'mark_pending'].includes(action)
+    ) {
       res.status(400).json({
-        error: 'Valid action (verify_documents, request_info, approve, reject, mark_pending) is required.',
+        error:
+          'Valid action (verify_documents, mark_under_review, request_info, approve, reject, mark_pending) is required.',
       });
       return;
     }
@@ -3757,6 +3969,9 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       const nextVerified = req.body?.documentsVerified !== false;
       appRecord.documentsVerified = nextVerified;
       appRecord.documents = appRecord.documents.map((d) => ({ ...d, verified: nextVerified }));
+      if (appRecord.cvDocument) appRecord.cvDocument.verified = nextVerified;
+      if (appRecord.profilePhoto) appRecord.profilePhoto.verified = nextVerified;
+      if (appRecord.introVideo) appRecord.introVideo.verified = nextVerified;
       if (adminNote) appRecord.adminNote = adminNote;
       appRecord.reviewedBy = req.authUser!.name;
       appRecord.reviewedAt = nowIso;
@@ -3778,12 +3993,38 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       return;
     }
 
+    if (action === 'mark_under_review') {
+      appRecord.status = 'Pending Verification';
+      appRecord.applicationStatus = 'Under Review';
+      if (adminNote) appRecord.adminNote = adminNote;
+      appRecord.reviewedBy = req.authUser!.name;
+      appRecord.reviewedAt = nowIso;
+      appRecord.updatedAt = nowIso;
+      teacher.teacherStatus = 'Pending Verification';
+      recordAdminAuditLog(db, {
+        adminUserId: req.authUser!.userId,
+        adminName: req.authUser!.name,
+        action: 'mark_teacher_under_review',
+        targetType: 'teacher',
+        targetId: appRecord.id,
+        targetLabel: `${appRecord.fullName} (${appRecord.email})`,
+        details: adminNote || 'Application marked Under Review',
+      });
+      saveDb(db);
+      res.json({
+        application: toPublicTeacherApplication(appRecord),
+        teacher: enrichPublicUser(teacher, db.courses),
+      });
+      return;
+    }
+
     if (action === 'request_info') {
       if (infoRequestedNote.length < 5) {
         res.status(400).json({ error: 'Please specify what additional information or document is needed.' });
         return;
       }
       appRecord.status = 'Pending Verification';
+      appRecord.applicationStatus = 'Additional Information Required';
       appRecord.infoRequestedNote = infoRequestedNote;
       if (adminNote) appRecord.adminNote = adminNote;
       appRecord.reviewedBy = req.authUser!.name;
@@ -3809,6 +4050,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     if (action === 'mark_pending') {
       appRecord.status = 'Pending Verification';
+      appRecord.applicationStatus = 'Pending Review';
       if (adminNote) appRecord.adminNote = adminNote;
       appRecord.reviewedBy = req.authUser!.name;
       appRecord.reviewedAt = nowIso;
@@ -3821,7 +4063,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         targetType: 'teacher',
         targetId: appRecord.id,
         targetLabel: `${appRecord.fullName} (${appRecord.email})`,
-        details: adminNote || 'Returned to Pending Verification',
+        details: adminNote || 'Returned to Pending Review',
       });
       saveDb(db);
       res.json({
@@ -3844,8 +4086,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       appRecord.subjectsTaught = requestedSubjects;
       appRecord.educationalLevels = Array.from(new Set(requestedSubjects.map((s) => s.level)));
       appRecord.status = 'Verified';
+      appRecord.applicationStatus = 'Approved';
       appRecord.documentsVerified = true;
       appRecord.documents = appRecord.documents.map((d) => ({ ...d, verified: true }));
+      if (appRecord.cvDocument) appRecord.cvDocument.verified = true;
+      if (appRecord.profilePhoto) appRecord.profilePhoto.verified = true;
+      if (appRecord.introVideo) appRecord.introVideo.verified = true;
       appRecord.infoRequestedNote = undefined;
       if (adminNote) appRecord.adminNote = adminNote;
       appRecord.reviewedBy = req.authUser!.name;
@@ -3883,6 +4129,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     // action === 'reject'
     appRecord.status = 'Rejected';
+    appRecord.applicationStatus = 'Rejected';
     appRecord.adminNote = adminNote || 'Application did not meet B.H.G faculty verification requirements.';
     appRecord.reviewedBy = req.authUser!.name;
     appRecord.reviewedAt = nowIso;

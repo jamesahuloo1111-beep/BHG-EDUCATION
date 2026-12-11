@@ -97,6 +97,14 @@ export async function runRemoteKvCommand<T = unknown>(
   }
 }
 
+const REMOTE_BLOB_CHUNK_BYTES = 1_500_000; // ~2 MB base64 per Redis key (well under Upstash & Vercel limits)
+
+interface ChunkedBlobManifest {
+  __chunked: true;
+  chunkCount: number;
+  totalBytes: number;
+}
+
 export async function savePersistedBlob(
   namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
   storageFileName: string,
@@ -105,9 +113,35 @@ export async function savePersistedBlob(
   const cfg = getRemoteKvConfig();
   if (!cfg.configured) return false;
   const key = `bhg:blob:${namespace}:${storageFileName}`;
-  const res = await runRemoteKvCommand(['SET', key, buffer.toString('base64')], 10_000);
-  if ('error' in res) {
-    console.error(`[BHG-STORAGE] Failed persisting remote blob ${key}:`, res.error);
+
+  if (buffer.length <= REMOTE_BLOB_CHUNK_BYTES) {
+    const res = await runRemoteKvCommand(['SET', key, buffer.toString('base64')], 15_000);
+    if ('error' in res) {
+      console.error(`[BHG-STORAGE] Failed persisting remote blob ${key}:`, res.error);
+      return false;
+    }
+    return true;
+  }
+
+  const chunkCount = Math.ceil(buffer.length / REMOTE_BLOB_CHUNK_BYTES);
+  for (let i = 0; i < chunkCount; i++) {
+    const slice = buffer.subarray(i * REMOTE_BLOB_CHUNK_BYTES, (i + 1) * REMOTE_BLOB_CHUNK_BYTES);
+    const chunkKey = `${key}:chunk:${i}`;
+    const res = await runRemoteKvCommand(['SET', chunkKey, slice.toString('base64')], 15_000);
+    if ('error' in res) {
+      console.error(`[BHG-STORAGE] Failed persisting remote blob chunk ${chunkKey}:`, res.error);
+      return false;
+    }
+  }
+
+  const manifest: ChunkedBlobManifest = {
+    __chunked: true,
+    chunkCount,
+    totalBytes: buffer.length,
+  };
+  const metaRes = await runRemoteKvCommand(['SET', key, JSON.stringify(manifest)], 10_000);
+  if ('error' in metaRes) {
+    console.error(`[BHG-STORAGE] Failed persisting remote blob manifest ${key}:`, metaRes.error);
     return false;
   }
   return true;
@@ -120,10 +154,30 @@ export async function loadPersistedBlob(
   const cfg = getRemoteKvConfig();
   if (!cfg.configured) return null;
   const key = `bhg:blob:${namespace}:${storageFileName}`;
-  const res = await runRemoteKvCommand<string | null>(['GET', key], 10_000);
+  const res = await runRemoteKvCommand<string | null>(['GET', key], 15_000);
   if (!res.ok || typeof res.result !== 'string' || !res.result) {
     return null;
   }
+
+  if (res.result.startsWith('{')) {
+    try {
+      const manifest = JSON.parse(res.result) as Partial<ChunkedBlobManifest>;
+      if (manifest.__chunked && typeof manifest.chunkCount === 'number' && manifest.chunkCount > 0) {
+        const chunks: Buffer[] = [];
+        for (let i = 0; i < manifest.chunkCount; i++) {
+          const chunkRes = await runRemoteKvCommand<string | null>(['GET', `${key}:chunk:${i}`], 15_000);
+          if (!chunkRes.ok || typeof chunkRes.result !== 'string') {
+            return null;
+          }
+          chunks.push(Buffer.from(chunkRes.result, 'base64'));
+        }
+        return Buffer.concat(chunks);
+      }
+    } catch {
+      // Fall through to legacy base64 decode
+    }
+  }
+
   try {
     return Buffer.from(res.result, 'base64');
   } catch {
@@ -138,6 +192,19 @@ export async function deletePersistedBlob(
   const cfg = getRemoteKvConfig();
   if (!cfg.configured) return;
   const key = `bhg:blob:${namespace}:${storageFileName}`;
+  const existing = await runRemoteKvCommand<string | null>(['GET', key], 5_000).catch(() => null);
+  if (existing && existing.ok && typeof existing.result === 'string' && existing.result.startsWith('{')) {
+    try {
+      const manifest = JSON.parse(existing.result) as Partial<ChunkedBlobManifest>;
+      if (manifest.__chunked && typeof manifest.chunkCount === 'number') {
+        for (let i = 0; i < manifest.chunkCount; i++) {
+          await runRemoteKvCommand(['DEL', `${key}:chunk:${i}`], 5_000).catch(() => {});
+        }
+      }
+    } catch {
+      // ignore parse error
+    }
+  }
   await runRemoteKvCommand(['DEL', key], 5_000).catch(() => {});
 }
 

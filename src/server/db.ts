@@ -22,6 +22,7 @@ import type {
   RoutineSlot,
   TeacherApplication,
   TeacherDocumentRef,
+  TeacherMediaAssetRef,
   UserRole,
   VirtualClassroom,
 } from '../types/lms.ts';
@@ -66,7 +67,15 @@ export interface StoredTeacherDocument extends TeacherDocumentRef {
   storageFileName: string;
 }
 
-export interface StoredTeacherApplication extends Omit<TeacherApplication, 'documents'> {
+export interface StoredTeacherMediaAsset extends TeacherMediaAssetRef {
+  storageFileName: string;
+}
+
+export interface StoredTeacherApplication
+  extends Omit<TeacherApplication, 'documents' | 'profilePhoto' | 'cvDocument' | 'introVideo'> {
+  profilePhoto?: StoredTeacherMediaAsset;
+  cvDocument?: StoredTeacherMediaAsset;
+  introVideo?: StoredTeacherMediaAsset;
   documents: StoredTeacherDocument[];
 }
 
@@ -1131,6 +1140,47 @@ export function verifySessionToken(token: string): SessionPayload | null {
       return null;
     }
     return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function signScopedToken<T extends Record<string, unknown>>(purpose: string, payload: T, ttlMs: number): string {
+  const envelope = {
+    p: purpose,
+    d: payload,
+    exp: Date.now() + ttlMs,
+  };
+  const encoded = Buffer.from(JSON.stringify(envelope), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`scoped:${purpose}:${encoded}`)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyScopedToken<T extends Record<string, unknown>>(purpose: string, token: string): T | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(`scoped:${purpose}:${encoded}`)
+    .digest('base64url');
+  if (!safeCompareStrings(sig, expectedSig)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as {
+      p?: string;
+      d?: T;
+      exp?: number;
+    };
+    if (parsed.p !== purpose || !parsed.d || !parsed.exp || parsed.exp < Date.now()) {
+      return null;
+    }
+    return parsed.d;
   } catch {
     return null;
   }

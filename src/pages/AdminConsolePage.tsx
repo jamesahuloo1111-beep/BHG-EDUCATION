@@ -72,6 +72,11 @@ import { DirectStudentEnrollModal } from '../components/admin/DirectStudentEnrol
 import { AdminSecurityModal } from '../components/admin/AdminSecurityModal';
 import { RegistrationCentrePanel } from '../components/admin/RegistrationCentrePanel';
 import { StudentProfileDrawer } from '../components/admin/StudentProfileDrawer';
+import { TeacherApplicationReviewCard } from '../components/admin/TeacherApplicationReviewCard';
+import {
+  TEACHER_APPLICATION_STATUSES,
+  resolveTeacherApplicationStatus,
+} from '../lib/teacherApplicationStatus';
 import type {
   AdminRegistrationCentreData,
   AdmissionRequest,
@@ -98,6 +103,7 @@ import type {
   ShsProgramme,
   SubmittedDocumentEntry,
   TeacherApplication,
+  TeacherApplicationStatus,
   TeacherAssignedSubject,
   VirtualClassroom,
 } from '../types/lms';
@@ -302,17 +308,7 @@ export const AdminConsolePage: React.FC = () => {
   // Admin Teacher Applications & Verification State
   const [teacherApplications, setTeacherApplications] = useState<TeacherApplication[]>([]);
   const [teacherDirectory, setTeacherDirectory] = useState<PublicUser[]>([]);
-  const [appFilter, setAppFilter] = useState<'all' | 'Pending Verification' | 'Verified' | 'Rejected' | 'suspended'>(
-    'all'
-  );
-  const [appAdminNotes, setAppAdminNotes] = useState<Record<string, string>>({});
-  const [appInfoRequestDrafts, setAppInfoRequestDrafts] = useState<Record<string, string>>({});
-  const [showInfoRequestFor, setShowInfoRequestFor] = useState<string | null>(null);
-  const [appSubjectEdits, setAppSubjectEdits] = useState<Record<string, TeacherAssignedSubject[]>>({});
-  const [editingAppSubjectsId, setEditingAppSubjectsId] = useState<string | null>(null);
-  const [suspensionReasons, setSuspensionReasons] = useState<Record<string, string>>({});
-  const [reviewingAppId, setReviewingAppId] = useState<string | null>(null);
-  const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
+  const [appFilter, setAppFilter] = useState<'all' | TeacherApplicationStatus | 'suspended'>('all');
 
   // Admin Password Recovery Management State
   const [passwordResets, setPasswordResets] = useState<PublicPasswordResetRequest[]>([]);
@@ -1696,7 +1692,16 @@ export const AdminConsolePage: React.FC = () => {
                 ? [
                     {
                       id: 'teacher_apps',
-                      label: `Teacher Applications (${teacherApplications.filter((a) => a.status === 'Pending Verification').length})`,
+                      label: `Teacher Applications (${
+                        teacherApplications.filter((a) => {
+                          const s = resolveTeacherApplicationStatus(a);
+                          return (
+                            s === 'Pending Review' ||
+                            s === 'Under Review' ||
+                            s === 'Additional Information Required'
+                          );
+                        }).length
+                      })`,
                       icon: UserCheck,
                     } as const,
                   ]
@@ -1754,40 +1759,34 @@ export const AdminConsolePage: React.FC = () => {
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {(
-                    [
-                      { id: 'all', label: `All (${teacherApplications.length})` },
-                      {
-                        id: 'Pending Verification',
-                        label: `Pending (${teacherApplications.filter((a) => a.status === 'Pending Verification').length})`,
-                      },
-                      {
-                        id: 'Verified',
-                        label: `Verified (${teacherApplications.filter((a) => a.status === 'Verified').length})`,
-                      },
-                      {
-                        id: 'Rejected',
-                        label: `Rejected (${teacherApplications.filter((a) => a.status === 'Rejected').length})`,
-                      },
-                      {
-                        id: 'suspended',
-                        label: `Suspended (${teacherDirectory.filter((t) => t.isSuspended).length})`,
-                      },
-                    ] as const
-                  ).map((flt) => (
-                    <button
-                      key={flt.id}
-                      type="button"
-                      onClick={() => setAppFilter(flt.id)}
-                      className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors tabular-nums ${
-                        appFilter === flt.id
-                          ? 'bg-brand-navy border-brand-navy text-white'
-                          : 'bg-brand-offwhite border-brand-navy/15 text-brand-navy hover:border-brand-gold'
-                      }`}
-                    >
-                      {flt.label}
-                    </button>
-                  ))}
+                  {(['all', ...TEACHER_APPLICATION_STATUSES, 'suspended'] as const).map((statusId) => {
+                    const count =
+                      statusId === 'all'
+                        ? teacherApplications.length
+                        : statusId === 'suspended'
+                          ? teacherDirectory.filter((t) => t.isSuspended).length
+                          : teacherApplications.filter((a) => resolveTeacherApplicationStatus(a) === statusId).length;
+                    const label =
+                      statusId === 'all'
+                        ? `All (${count})`
+                        : statusId === 'suspended'
+                          ? `Suspended (${count})`
+                          : `${statusId} (${count})`;
+                    return (
+                      <button
+                        key={statusId}
+                        type="button"
+                        onClick={() => setAppFilter(statusId)}
+                        className={`px-3 py-2 rounded-lg text-xs font-semibold border transition-colors tabular-nums ${
+                          appFilter === statusId
+                            ? 'bg-brand-navy border-brand-navy text-white'
+                            : 'bg-brand-offwhite border-brand-navy/15 text-brand-navy hover:border-brand-gold'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1801,7 +1800,7 @@ export const AdminConsolePage: React.FC = () => {
                     return Boolean(linkedTeacher?.isSuspended);
                   }
                   if (appFilter === 'all') return true;
-                  return app.status === appFilter;
+                  return resolveTeacherApplicationStatus(app) === appFilter;
                 });
 
                 if (filteredApps.length === 0) {
@@ -1817,31 +1816,14 @@ export const AdminConsolePage: React.FC = () => {
 
                 return (
                   <div className="space-y-5">
-                    {filteredApps.map((app) => {
-                      const linkedTeacher = teacherById.get(app.userId);
-                      const isSuspended = Boolean(linkedTeacher?.isSuspended);
-                      const draftNote = appAdminNotes[app.id] ?? app.adminNote ?? '';
-                      const draftInfoReq = appInfoRequestDrafts[app.id] ?? '';
-                      const draftSuspensionReason = suspensionReasons[app.userId] ?? '';
-                      const isEditingAppSubjects = editingAppSubjectsId === app.id;
-                      const subjectList = appSubjectEdits[app.id] ?? app.subjectsTaught;
-                      const busy = reviewingAppId === app.id;
-
-                      const runAppAction = async (
-                        action: 'verify_documents' | 'request_info' | 'approve' | 'reject',
-                        extra?: { documentsVerified?: boolean }
-                      ) => {
-                        setError('');
-                        setNotice('');
-                        setReviewingAppId(app.id);
-                        try {
-                          const res = await api.reviewTeacherApplication(app.id, {
-                            action,
-                            documentsVerified: extra?.documentsVerified,
-                            adminNote: draftNote,
-                            infoRequestedNote: action === 'request_info' ? draftInfoReq : undefined,
-                            assignedSubjects: action === 'approve' ? subjectList : undefined,
-                          });
+                    {filteredApps.map((app) => (
+                      <TeacherApplicationReviewCard
+                        key={app.id}
+                        app={app}
+                        linkedTeacher={teacherById.get(app.userId)}
+                        groupedCatalog={groupedCatalogAll}
+                        defaultExpanded={true}
+                        onUpdated={async (res, msg) => {
                           setTeacherApplications((prev) =>
                             prev.map((item) => (item.id === res.application.id ? res.application : item))
                           );
@@ -1851,416 +1833,19 @@ export const AdminConsolePage: React.FC = () => {
                               ? prev.map((t) => (t.id === res.teacher.id ? res.teacher : t))
                               : [res.teacher, ...prev];
                           });
-                          if (action === 'request_info') {
-                            setShowInfoRequestFor(null);
-                            setNotice(`Requested additional information from ${res.application.fullName}.`);
-                          } else if (action === 'approve') {
-                            setEditingAppSubjectsId(null);
-                            setNotice(
-                              `Approved ${res.application.fullName} as a Verified B.H.G Teacher with ${res.teacher.assignedSubjects?.length || 0} assigned subject(s).`
-                            );
-                          } else if (action === 'reject') {
-                            setNotice(`Marked ${res.application.fullName}'s application as Rejected.`);
-                          } else {
-                            setNotice(
-                              `Updated document verification status for ${res.application.fullName} (${res.application.documentsVerified ? 'Verified' : 'Unverified'}).`
-                            );
-                          }
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'Unable to update teacher application.');
-                        } finally {
-                          setReviewingAppId(null);
-                        }
-                      };
-
-                      const handleSuspensionToggle = async (nextSuspended: boolean) => {
-                        setError('');
-                        setNotice('');
-                        setReviewingAppId(app.id);
-                        try {
-                          const res = await api.toggleTeacherSuspension(app.userId, {
-                            suspended: nextSuspended,
-                            reason: draftSuspensionReason,
-                          });
-                          setTeacherDirectory((prev) =>
-                            prev.map((t) => (t.id === res.teacher.id ? res.teacher : t))
-                          );
-                          setNotice(
-                            nextSuspended
-                              ? `Suspended verified teacher account for ${res.teacher.name}. Restricted teaching access is immediately revoked.`
-                              : `Reinstated verified teacher account for ${res.teacher.name}.`
-                          );
+                          setNotice(msg);
                           await loadAll();
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'Unable to update suspension status.');
-                        } finally {
-                          setReviewingAppId(null);
-                        }
-                      };
-
-                      return (
-                        <div
-                          key={app.id}
-                          className="rounded-xl border border-brand-navy/15 bg-brand-offwhite p-5 sm:p-6 space-y-4"
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-brand-navy/10 pb-3">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2 text-xs">
-                                <span className="font-mono font-bold text-brand-gold tabular-nums">
-                                  {app.referenceCode}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-brand-navy/60 tabular-nums">
-                                  Applied {new Date(app.createdAt).toLocaleDateString()}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span
-                                  className={`font-semibold ${
-                                    isSuspended || app.status === 'Rejected'
-                                      ? 'text-red-700'
-                                      : app.status === 'Verified'
-                                        ? 'text-emerald-700'
-                                        : 'text-amber-700'
-                                  }`}
-                                >
-                                  {isSuspended ? 'Suspended' : app.status}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span
-                                  className={`font-semibold ${
-                                    app.documentsVerified ? 'text-emerald-700' : 'text-brand-navy/65'
-                                  }`}
-                                >
-                                  {app.documentsVerified ? 'Documents Verified' : 'Documents Unverified'}
-                                </span>
-                              </div>
-                              <h3 className="font-serif text-xl font-bold text-brand-navy mt-1">{app.fullName}</h3>
-                              <p className="text-xs text-brand-navy/70">
-                                {app.email} · {app.phone} · {app.location}
-                                {app.gender ? ` · ${app.gender}` : ''}
-                              </p>
-                            </div>
-
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  runAppAction('verify_documents', {
-                                    documentsVerified: !app.documentsVerified,
-                                  })
-                                }
-                                className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white hover:border-brand-gold text-xs font-semibold text-brand-navy disabled:opacity-50"
-                              >
-                                {app.documentsVerified ? 'Mark Docs Unverified' : 'Verify Documents'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isEditingAppSubjects) {
-                                    setEditingAppSubjectsId(null);
-                                  } else {
-                                    setAppSubjectEdits((prev) => ({ ...prev, [app.id]: subjectList }));
-                                    setEditingAppSubjectsId(app.id);
-                                  }
-                                }}
-                                className="px-3 py-1.5 rounded-lg border border-brand-navy/20 bg-white hover:border-brand-navy text-xs font-semibold text-brand-navy"
-                              >
-                                {isEditingAppSubjects ? 'Close Subject Editor' : 'Assign / Edit Subjects'}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="grid sm:grid-cols-3 gap-4 text-xs bg-white p-4 rounded-xl border border-brand-navy/10">
-                            <div>
-                              <p className="text-brand-navy/60 font-medium">School / Institution</p>
-                              <p className="font-semibold text-brand-navy mt-0.5">{app.schoolOrInstitution}</p>
-                            </div>
-                            <div>
-                              <p className="text-brand-navy/60 font-medium">Qualifications</p>
-                              <p className="font-semibold text-brand-navy mt-0.5">{app.qualifications}</p>
-                            </div>
-                            <div>
-                              <p className="text-brand-navy/60 font-medium">Teaching Experience</p>
-                              <p className="font-semibold text-brand-navy mt-0.5 tabular-nums">
-                                {app.yearsExperience} year(s) · {app.educationalLevels.join(', ')}
-                              </p>
-                            </div>
-                            <div className="sm:col-span-3 pt-2 border-t border-brand-navy/10">
-                              <p className="text-brand-navy/60 font-medium mb-0.5">Experience Summary</p>
-                              <p className="text-brand-navy/85 leading-relaxed">{app.experienceSummary}</p>
-                            </div>
-                          </div>
-
-                          {/* Subjects Requested / Assigned */}
-                          <div className="space-y-2">
-                            <p className="text-xs font-semibold text-brand-navy">
-                              Subjects ({subjectList.length})
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {subjectList.map((subj) => (
-                                <span
-                                  key={makeTeacherSubjectKey(subj)}
-                                  className="px-2.5 py-1 rounded-md bg-white border border-brand-navy/15 text-xs font-medium text-brand-navy"
-                                >
-                                  {subj.level} · {subj.subjectName}
-                                </span>
-                              ))}
-                            </div>
-
-                            {isEditingAppSubjects && (
-                              <div className="p-4 rounded-xl bg-white border border-brand-gold/40 space-y-3 mt-2">
-                                <p className="text-xs font-semibold text-brand-navy">
-                                  Customize Assigned Subjects for {app.fullName} ({subjectList.length} selected)
-                                </p>
-                                <div className="max-h-56 overflow-y-auto space-y-3 pr-1">
-                                  {groupedCatalogAll.map((lvlGroup) => (
-                                    <div key={lvlGroup.level} className="space-y-1.5">
-                                      <p className="text-[11px] font-bold uppercase tracking-wider text-brand-gold">
-                                        {lvlGroup.sectionHeading}
-                                      </p>
-                                      {lvlGroup.categories.map((cat) => (
-                                        <div key={cat.categoryLabel} className="space-y-1">
-                                          <p className="text-[11px] font-semibold text-brand-navy/75">
-                                            {cat.categoryLabel}
-                                          </p>
-                                          <div className="flex flex-wrap gap-1.5">
-                                            {cat.subjects.map((subj) => {
-                                              const sKey = makeTeacherSubjectKey(subj);
-                                              const checked = subjectList.some(
-                                                (sel) => makeTeacherSubjectKey(sel) === sKey
-                                              );
-                                              return (
-                                                <button
-                                                  key={sKey}
-                                                  type="button"
-                                                  onClick={() =>
-                                                    setAppSubjectEdits((prev) => {
-                                                      const curr = prev[app.id] ?? app.subjectsTaught;
-                                                      const has = curr.some(
-                                                        (item) => makeTeacherSubjectKey(item) === sKey
-                                                      );
-                                                      return {
-                                                        ...prev,
-                                                        [app.id]: has
-                                                          ? curr.filter((item) => makeTeacherSubjectKey(item) !== sKey)
-                                                          : [...curr, subj],
-                                                      };
-                                                    })
-                                                  }
-                                                  className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
-                                                    checked
-                                                      ? 'bg-brand-navy border-brand-navy text-white'
-                                                      : 'bg-brand-offwhite border-brand-navy/20 text-brand-navy hover:border-brand-gold'
-                                                  }`}
-                                                >
-                                                  {subj.subjectName}
-                                                </button>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Supporting Documents */}
-                          <div className="space-y-2">
-                            <p className="text-xs font-semibold text-brand-navy">
-                              Supporting Documents ({app.documents.length})
-                            </p>
-                            {app.documents.length === 0 ? (
-                              <p className="text-xs text-brand-navy/60">
-                                No supporting documents attached yet. Request additional documents if needed.
-                              </p>
-                            ) : (
-                              <div className="grid sm:grid-cols-2 gap-2.5">
-                                {app.documents.map((doc) => (
-                                  <div
-                                    key={doc.id}
-                                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white border border-brand-navy/15"
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <FileText className="w-4 h-4 text-brand-gold shrink-0" />
-                                      <div className="min-w-0">
-                                        <p className="text-xs font-semibold text-brand-navy truncate">
-                                          {doc.originalName}
-                                        </p>
-                                        <p className="text-[11px] text-brand-navy/60 tabular-nums">
-                                          {Math.max(1, Math.round(doc.sizeBytes / 1024))} KB ·{' '}
-                                          {doc.verified ? 'Verified' : 'Pending Review'}
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      disabled={downloadingDocId === doc.id}
-                                      onClick={async () => {
-                                        setDownloadingDocId(doc.id);
-                                        setError('');
-                                        try {
-                                          await api.downloadTeacherDocumentBlob(app.id, doc.id, doc.originalName);
-                                        } catch (err) {
-                                          setError(
-                                            err instanceof Error ? err.message : 'Unable to download document.'
-                                          );
-                                        } finally {
-                                          setDownloadingDocId(null);
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-1 text-xs font-semibold text-brand-navy hover:text-brand-gold shrink-0"
-                                    >
-                                      <Download className="w-3.5 h-3.5" />
-                                      {downloadingDocId === doc.id ? 'Opening...' : 'Download'}
-                                    </button>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Requested Info & Applicant Reply History */}
-                          {(app.infoRequestedNote || app.applicantResponse) && (
-                            <div className="grid sm:grid-cols-2 gap-3 text-xs">
-                              {app.infoRequestedNote && (
-                                <div className="p-3 rounded-lg bg-white border border-brand-gold/40 space-y-1">
-                                  <p className="font-semibold text-brand-gold flex items-center gap-1">
-                                    <AlertTriangle className="w-3.5 h-3.5" /> Information Requested
-                                  </p>
-                                  <p className="text-brand-navy/85">{app.infoRequestedNote}</p>
-                                </div>
-                              )}
-                              {app.applicantResponse && (
-                                <div className="p-3 rounded-lg bg-white border border-emerald-200 space-y-1">
-                                  <p className="font-semibold text-emerald-800">Applicant Response</p>
-                                  <p className="text-brand-navy/85">{app.applicantResponse}</p>
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Admin Action Bar */}
-                          <div className="pt-3 border-t border-brand-navy/10 space-y-3">
-                            <div className="grid sm:grid-cols-2 gap-3">
-                              <input
-                                type="text"
-                                value={draftNote}
-                                onChange={(e) =>
-                                  setAppAdminNotes((prev) => ({ ...prev, [app.id]: e.target.value }))
-                                }
-                                placeholder="Administration review note (optional)..."
-                                className="px-3 py-2 rounded-lg border border-brand-navy/20 bg-white text-xs"
-                              />
-                              {app.status === 'Verified' && (
-                                <input
-                                  type="text"
-                                  value={draftSuspensionReason}
-                                  onChange={(e) =>
-                                    setSuspensionReasons((prev) => ({
-                                      ...prev,
-                                      [app.userId]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Suspension reason (if suspending verified teacher)..."
-                                  className="px-3 py-2 rounded-lg border border-brand-navy/20 bg-white text-xs"
-                                />
-                              )}
-                            </div>
-
-                            {showInfoRequestFor === app.id && (
-                              <div className="p-3.5 rounded-xl bg-white border border-brand-gold/40 space-y-2.5">
-                                <label className="block space-y-1">
-                                  <span className="text-xs font-semibold text-brand-navy">
-                                    Specify Additional Information or Document Needed
-                                  </span>
-                                  <textarea
-                                    rows={2}
-                                    value={draftInfoReq}
-                                    onChange={(e) =>
-                                      setAppInfoRequestDrafts((prev) => ({
-                                        ...prev,
-                                        [app.id]: e.target.value,
-                                      }))
-                                    }
-                                    placeholder="e.g. Please upload a clearer scan of your NTC teaching license or degree certificate."
-                                    className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 text-xs"
-                                  />
-                                </label>
-                                <div className="flex flex-wrap gap-2">
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() => runAppAction('request_info')}
-                                    className="px-4 py-2 rounded-lg bg-brand-navy hover:bg-brand-gold text-white text-xs font-semibold disabled:opacity-50"
-                                  >
-                                    Send Info Request
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowInfoRequestFor(null)}
-                                    className="px-3 py-2 rounded-lg border border-brand-navy/20 text-xs font-semibold text-brand-navy"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              {app.status !== 'Verified' && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => runAppAction('approve')}
-                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold disabled:opacity-50"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Approve &amp; Verify Teacher
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() =>
-                                  setShowInfoRequestFor(showInfoRequestFor === app.id ? null : app.id)
-                                }
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-brand-navy/25 bg-white hover:border-brand-gold text-brand-navy text-xs font-semibold disabled:opacity-50"
-                              >
-                                <AlertTriangle className="w-3.5 h-3.5 text-brand-gold" /> Request Info
-                              </button>
-                              {app.status !== 'Rejected' && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => runAppAction('reject')}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold disabled:opacity-50"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" /> Reject Application
-                                </button>
-                              )}
-                              {app.status === 'Verified' && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => handleSuspensionToggle(!isSuspended)}
-                                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${
-                                    isSuspended
-                                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                                      : 'bg-red-700 hover:bg-red-800 text-white'
-                                  }`}
-                                >
-                                  <ShieldAlert className="w-3.5 h-3.5" />
-                                  {isSuspended ? 'Reinstate Verified Teacher' : 'Suspend Verified Teacher'}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        }}
+                        onSuspensionUpdated={async (teacher, msg) => {
+                          setTeacherDirectory((prev) =>
+                            prev.map((t) => (t.id === teacher.id ? teacher : t))
+                          );
+                          setNotice(msg);
+                          await loadAll();
+                        }}
+                        onError={(msg) => setError(msg)}
+                      />
+                    ))}
                   </div>
                 );
               })()}
