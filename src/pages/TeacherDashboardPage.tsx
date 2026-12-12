@@ -24,9 +24,13 @@ import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { formatGhanaDateTime, formatReminderLeadLabel } from '../lib/time';
 import { TeacherExamManager } from '../components/exams/TeacherExamManager';
+import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
+import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
+import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
 import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
+  BirthdayFeedPayload,
   LevelTrack,
   LiveSession,
   TeacherDashboardData,
@@ -77,9 +81,19 @@ export const TeacherDashboardPage: React.FC = () => {
 
   const [tab, setTab] = useState<TeacherTab>('overview');
   const [data, setData] = useState<TeacherDashboardData | null>(null);
+  const [birthdayFeed, setBirthdayFeed] = useState<BirthdayFeedPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  const loadBirthdayFeed = async () => {
+    try {
+      const feed = await api.getBirthdayFeed();
+      setBirthdayFeed(feed);
+    } catch {
+      // Non-blocking
+    }
+  };
 
   // Quick live class creation state
   const [showNewLiveForm, setShowNewLiveForm] = useState(false);
@@ -138,6 +152,7 @@ export const TeacherDashboardPage: React.FC = () => {
     if (isVerifiedAccess) {
       refreshMe().catch(() => {});
       loadDashboard();
+      void loadBirthdayFeed();
     } else {
       setLoading(false);
     }
@@ -501,6 +516,13 @@ export const TeacherDashboardPage: React.FC = () => {
   return (
     <div className="pt-26 pb-20 px-6 min-h-screen bg-brand-offwhite">
       <div className="max-w-7xl mx-auto space-y-8">
+        {/* Automatic Birthday Celebration Banner */}
+        <BirthdayCelebrationBanner
+          feed={birthdayFeed}
+          onRefreshFeed={loadBirthdayFeed}
+          compact
+        />
+
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-brand-navy/10">
           <div>
@@ -1442,6 +1464,12 @@ export const TeacherDashboardPage: React.FC = () => {
             )}
           </section>
         )}
+
+        {/* Community Birthdays & Teacher Birthday Privacy Settings */}
+        <div className="space-y-6 pt-2">
+          <UpcomingBirthdaysSection feed={birthdayFeed} compact />
+          <BirthdayProfileCard onUpdated={loadBirthdayFeed} />
+        </div>
       </div>
     </div>
   );

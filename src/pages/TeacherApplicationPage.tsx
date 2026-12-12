@@ -141,6 +141,8 @@ export const TeacherApplicationPage: React.FC = () => {
   // Section 01: Personal Information + Photo
   const [fullName, setFullName] = useState('');
   const [gender, setGender] = useState('Prefer not to say');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [birthdayVisibility, setBirthdayVisibility] = useState(true);
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [location, setLocation] = useState('');
@@ -513,6 +515,8 @@ export const TeacherApplicationPage: React.FC = () => {
         phone: phone.trim(),
         location: location.trim(),
         gender: gender === 'Prefer not to say' ? undefined : gender,
+        dateOfBirth: dateOfBirth.trim() || undefined,
+        birthdayVisibility,
         highestQualification: resolvedHighestQualification,
         schoolOrInstitution: schoolOrInstitution.trim(),
         courseOfStudy: courseOfStudy.trim(),
@@ -1217,6 +1221,32 @@ export const TeacherApplicationPage: React.FC = () => {
                     className="w-full min-h-11 px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
                   />
                 </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
+                  <input
+                    type="date"
+                    min="1920-01-01"
+                    max={new Date().toISOString().slice(0, 10)}
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="w-full min-h-11 px-3.5 py-2.5 rounded-lg border border-brand-navy/20 bg-white focus:border-brand-navy outline-none text-sm tabular-nums"
+                  />
+                </label>
+
+                <div className="flex items-center sm:pt-5">
+                  <label className="flex items-start gap-2.5 text-xs text-brand-navy/75 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={birthdayVisibility}
+                      onChange={(e) => setBirthdayVisibility(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-brand-navy shrink-0"
+                    />
+                    <span>
+                      Allow B.H.G to celebrate my birthday on the portal (only month &amp; day are displayed; birth year stays private).
+                    </span>
+                  </label>
+                </div>
               </div>
 
               {/* Compulsory Professional Photograph Upload */}

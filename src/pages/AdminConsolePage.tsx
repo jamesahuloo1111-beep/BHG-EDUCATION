@@ -5,6 +5,7 @@ import {
   Award,
   Bell,
   BookOpen,
+  Cake,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -74,6 +75,8 @@ import { RegistrationCentrePanel } from '../components/admin/RegistrationCentreP
 import { StudentProfileDrawer } from '../components/admin/StudentProfileDrawer';
 import { TeacherApplicationReviewCard } from '../components/admin/TeacherApplicationReviewCard';
 import { AdminExamsPanel } from '../components/admin/AdminExamsPanel';
+import { AdminBirthdaysPanel } from '../components/admin/AdminBirthdaysPanel';
+import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import {
   TEACHER_APPLICATION_STATUSES,
   resolveTeacherApplicationStatus,
@@ -83,6 +86,7 @@ import type {
   AdmissionRequest,
   AdmissionStatus,
   AssignmentSubmission,
+  BirthdayFeedPayload,
   ClassroomAttendanceRecord,
   ClassroomMediaStatus,
   Course,
@@ -116,6 +120,7 @@ type ConsoleTab =
   | 'teacher_apps'
   | 'classrooms'
   | 'online_exams'
+  | 'birthdays'
   | 'courses'
   | 'live'
   | 'routine'
@@ -128,6 +133,7 @@ export const AdminConsolePage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const isAdmin = user?.role === 'admin';
   const [showSecurityModal, setShowSecurityModal] = useState(false);
+  const [birthdayFeed, setBirthdayFeed] = useState<BirthdayFeedPayload | null>(null);
   const [tab, setTab] = useState<ConsoleTab>(() => {
     const requestedTab = searchParams.get('tab') as ConsoleTab | null;
     const allowedTabs: ConsoleTab[] = isAdmin
@@ -138,6 +144,7 @@ export const AdminConsolePage: React.FC = () => {
           'teacher_apps',
           'classrooms',
           'online_exams',
+          'birthdays',
           'courses',
           'live',
           'routine',
@@ -454,6 +461,15 @@ export const AdminConsolePage: React.FC = () => {
     }
   };
 
+  const loadBirthdayFeed = async () => {
+    try {
+      const feed = await api.getBirthdayFeed();
+      setBirthdayFeed(feed);
+    } catch {
+      // Non-blocking
+    }
+  };
+
   useEffect(() => {
     if (isVerifiedAccess) {
       const requestedTab = searchParams.get('tab') as ConsoleTab | null;
@@ -466,6 +482,7 @@ export const AdminConsolePage: React.FC = () => {
               'teacher_apps',
               'classrooms',
               'online_exams',
+              'birthdays',
               'courses',
               'live',
               'routine',
@@ -482,6 +499,7 @@ export const AdminConsolePage: React.FC = () => {
         setTab('courses');
       }
       loadAll();
+      void loadBirthdayFeed();
     }
   }, [isVerifiedAccess, user?.role, searchParams]);
 
@@ -1477,6 +1495,13 @@ export const AdminConsolePage: React.FC = () => {
           </div>
         </div>
 
+        {/* Automatic Birthday Celebration Banner */}
+        <BirthdayCelebrationBanner
+          feed={birthdayFeed}
+          onRefreshFeed={loadBirthdayFeed}
+          compact
+        />
+
         {/* Summary Stats, Persistent Admin Notifications & Recent Registrations */}
         {isAdmin && registrationCentre ? (
           <AdminSummaryAndNotifications
@@ -1712,6 +1737,7 @@ export const AdminConsolePage: React.FC = () => {
                 : []),
               ...(isAdmin ? [{ id: 'classrooms', label: 'Virtual Classrooms & Monitor', icon: Video } as const] : []),
               ...(isAdmin ? [{ id: 'online_exams', label: 'Online Exams & Quizzes', icon: ClipboardCheck } as const] : []),
+              ...(isAdmin ? [{ id: 'birthdays', label: 'Birthdays', icon: Cake } as const] : []),
               { id: 'courses', label: 'Courses & Lessons', icon: BookOpen },
               { id: 'live', label: 'Live Classes', icon: Video },
               { id: 'routine', label: 'Weekly LMS Routine', icon: Calendar },
@@ -3622,6 +3648,9 @@ export const AdminConsolePage: React.FC = () => {
           </div>
         )}
         {tab === 'online_exams' && isAdmin && <AdminExamsPanel courses={courses} />}
+        {tab === 'birthdays' && isAdmin && (
+          <AdminBirthdaysPanel onSettingsChanged={loadBirthdayFeed} />
+        )}
         {tab === 'exams' && (
           <div className="grid lg:grid-cols-12 gap-8">
             <form

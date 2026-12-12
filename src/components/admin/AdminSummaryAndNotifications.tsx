@@ -43,6 +43,7 @@ const NOTIFICATION_LABELS: Record<AdminNotification['type'], string> = {
   teacher_applied: 'Teacher Application',
   document_submitted: 'Document Uploaded',
   package_requested: 'Tuition Package Request',
+  birthday_celebration: 'Birthday Celebration',
 };
 
 const KIND_LABELS: Record<RecentRegistrationItem['kind'], string> = {

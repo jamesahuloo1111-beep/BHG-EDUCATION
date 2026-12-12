@@ -7,6 +7,8 @@ import type {
   AdminNotificationType,
   AdmissionRequest,
   AssignmentSubmission,
+  BirthdaySettings,
+  BirthdayWish,
   ClassroomAttendanceRecord,
   ClassroomChatMessage,
   ClassroomMaterial,
@@ -142,7 +144,19 @@ export interface LmsDatabase {
   examAttempts: ExamAttempt[];
   examNotifications: TeacherExamNotification[];
   examMediaAssets: StoredExamMediaAsset[];
+  birthdayWishes: BirthdayWish[];
+  birthdaySettings: BirthdaySettings;
 }
+
+export const DEFAULT_BIRTHDAY_SETTINGS: BirthdaySettings = {
+  enabled: true,
+  animationsEnabled: true,
+  wishesEnabled: true,
+  requireWishApproval: false,
+  bannerStyle: 'royal_gold',
+  notificationsEnabled: true,
+  upcomingWindowDays: 30,
+};
 
 const BUNDLED_DATA_DIR = path.resolve(process.cwd(), 'data');
 let resolvedDataDirCache: string | null = null;
@@ -307,6 +321,8 @@ function createInitialDb(): LmsDatabase {
     examAttempts: [],
     examNotifications: [],
     examMediaAssets: [],
+    birthdayWishes: [],
+    birthdaySettings: { ...DEFAULT_BIRTHDAY_SETTINGS },
   };
 }
 
@@ -371,6 +387,7 @@ function isValidPartialDbObject(candidate: unknown): candidate is Partial<LmsDat
     'examAttempts',
     'examNotifications',
     'examMediaAssets',
+    'birthdayWishes',
   ];
   for (const key of arrayKeys) {
     if (key in obj && obj[key] !== undefined && !Array.isArray(obj[key])) {
@@ -390,7 +407,8 @@ function countCriticalRecords(db: LmsDatabase): number {
     db.virtualClassrooms.length +
     db.teacherApplications.length +
     db.onlineExams.length +
-    db.examAttempts.length
+    db.examAttempts.length +
+    db.birthdayWishes.length
   );
 }
 
@@ -648,6 +666,14 @@ function normalizeParsedDb(
     examAttempts: Array.isArray(parsed.examAttempts) ? parsed.examAttempts : [],
     examNotifications: Array.isArray(parsed.examNotifications) ? parsed.examNotifications : [],
     examMediaAssets: Array.isArray(parsed.examMediaAssets) ? parsed.examMediaAssets : [],
+    birthdayWishes: Array.isArray(parsed.birthdayWishes) ? parsed.birthdayWishes : [],
+    birthdaySettings:
+      parsed.birthdaySettings && typeof parsed.birthdaySettings === 'object'
+        ? {
+            ...DEFAULT_BIRTHDAY_SETTINGS,
+            ...parsed.birthdaySettings,
+          }
+        : { ...DEFAULT_BIRTHDAY_SETTINGS },
   };
 }
 
@@ -1243,6 +1269,8 @@ export function toPublicUser(user: StoredUser): PublicUser {
     teacherApplicationId: user.teacherApplicationId,
     phone: user.phone,
     parentContact: user.parentContact,
+    dateOfBirth: user.dateOfBirth,
+    birthdayVisibility: user.birthdayVisibility !== false,
     schoolOrInstitution: user.schoolOrInstitution,
     qualifications: user.qualifications,
     grantedCourseIds: Array.isArray(user.grantedCourseIds) ? user.grantedCourseIds : [],

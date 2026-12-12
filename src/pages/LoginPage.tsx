@@ -56,6 +56,8 @@ export const LoginPage: React.FC = () => {
   const [studentPassword, setStudentPassword] = useState('');
   const [studentName, setStudentName] = useState('');
   const [studentPhone, setStudentPhone] = useState('');
+  const [studentDob, setStudentDob] = useState('');
+  const [studentBirthdayVisibility, setStudentBirthdayVisibility] = useState(true);
   const [studentGrade, setStudentGrade] = useState('JHS 3 / BECE');
   const [studentShsProgramme, setStudentShsProgramme] = useState<ShsProgramme>('Science');
   const [inviteDetails, setInviteDetails] = useState<{
@@ -294,6 +296,8 @@ export const LoginPage: React.FC = () => {
           password: studentPassword,
           gradeLevel: studentGrade,
           phone: studentPhone.trim() || undefined,
+          dateOfBirth: studentDob.trim() || undefined,
+          birthdayVisibility: studentBirthdayVisibility,
           shsProgramme: track === 'SHS / WASSCE' ? studentShsProgramme : undefined,
           role: 'student',
         });
@@ -758,6 +762,32 @@ export const LoginPage: React.FC = () => {
                           placeholder="e.g. 024 000 0000"
                         />
                       </label>
+                      <div className="space-y-2">
+                        <label className="block space-y-1.5">
+                          <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
+                          <input
+                            type="date"
+                            min="1920-01-01"
+                            max={new Date().toISOString().slice(0, 10)}
+                            value={studentDob}
+                            onChange={(e) => setStudentDob(e.target.value)}
+                            className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white tabular-nums"
+                          />
+                        </label>
+                        {studentDob && (
+                          <label className="flex items-start gap-2.5 text-xs text-brand-navy/75 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={studentBirthdayVisibility}
+                              onChange={(e) => setStudentBirthdayVisibility(e.target.checked)}
+                              className="mt-0.5 w-4 h-4 accent-brand-navy"
+                            />
+                            <span>
+                              Celebrate my birthday on the B.H.G portal (only month &amp; day are ever shown; birth year stays private).
+                            </span>
+                          </label>
+                        )}
+                      </div>
                     </>
                   )}
 

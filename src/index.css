@@ -43,3 +43,82 @@
     display: none !important;
   }
 }
+
+/* B.H.G Birthday Celebration Animations (GPU-composited transform/opacity only) */
+@keyframes bhg-confetti-fall {
+  0% {
+    transform: translate3d(0, -18px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.92;
+  }
+  85% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(18px, 260px, 0) rotate(320deg);
+    opacity: 0;
+  }
+}
+
+@keyframes bhg-balloon-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-2deg);
+  }
+  50% {
+    transform: translate3d(0, -14px, 0) rotate(2deg);
+  }
+}
+
+@keyframes bhg-sparkle-twinkle {
+  0%, 100% {
+    transform: scale(0.75) rotate(0deg);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.15) rotate(22deg);
+    opacity: 1;
+  }
+}
+
+@keyframes bhg-flame-flicker {
+  0%, 100% {
+    transform: scaleY(1) scaleX(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scaleY(1.16) scaleX(0.92);
+    opacity: 1;
+  }
+}
+
+.bhg-bday-confetti {
+  animation: bhg-confetti-fall var(--bday-dur, 6.5s) linear var(--bday-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.bhg-bday-balloon {
+  animation: bhg-balloon-float var(--bday-dur, 4.8s) ease-in-out var(--bday-delay, 0s) infinite;
+  will-change: transform;
+}
+
+.bhg-bday-sparkle {
+  animation: bhg-sparkle-twinkle var(--bday-dur, 2.8s) ease-in-out var(--bday-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.bhg-bday-flame {
+  transform-origin: center bottom;
+  animation: bhg-flame-flicker 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bhg-bday-confetti,
+  .bhg-bday-balloon,
+  .bhg-bday-sparkle,
+  .bhg-bday-flame {
+    animation: none !important;
+  }
+}
+

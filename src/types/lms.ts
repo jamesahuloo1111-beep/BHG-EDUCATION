@@ -137,6 +137,8 @@ export interface TeacherApplication {
   phone: string;
   location: string;
   gender?: string;
+  dateOfBirth?: string;
+  birthdayVisibility?: boolean;
   highestQualification?: string;
   schoolOrInstitution: string;
   courseOfStudy?: string;
@@ -194,6 +196,8 @@ export interface PublicUser {
   teacherApplicationId?: string;
   phone?: string;
   parentContact?: string;
+  dateOfBirth?: string;
+  birthdayVisibility?: boolean;
   schoolOrInstitution?: string;
   qualifications?: string;
   grantedCourseIds: string[];
@@ -612,14 +616,15 @@ export type AdminNotificationType =
   | 'document_submitted'
   | 'package_requested'
   | 'admission_submitted'
-  | 'student_manual_enrolled';
+  | 'student_manual_enrolled'
+  | 'birthday_celebration';
 
 export interface AdminNotification {
   id: string;
   type: AdminNotificationType;
   title: string;
   message: string;
-  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document';
+  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document' | 'birthday';
   targetId: string;
   applicantName?: string;
   applicantEmail?: string;
@@ -955,4 +960,114 @@ export interface AdminExamsOverviewData {
     examPermissions: TeacherExamPermissions;
   }>;
 }
+
+// ============================================================================
+// BHG Birthday Celebration & Community Birthday Wishes System
+// ============================================================================
+
+export type BirthdayBannerStyle =
+  | 'royal_gold'
+  | 'festive_confetti'
+  | 'classic_navy'
+  | 'warm_sunrise';
+
+export type BirthdayWishStatus = 'approved' | 'pending' | 'hidden';
+
+export interface BirthdaySettings {
+  enabled: boolean;
+  animationsEnabled: boolean;
+  wishesEnabled: boolean;
+  requireWishApproval: boolean;
+  bannerStyle: BirthdayBannerStyle;
+  notificationsEnabled: boolean;
+  upcomingWindowDays: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface BirthdayWish {
+  id: string;
+  celebrantUserId: string;
+  celebrantName: string;
+  celebrantRole: 'Student' | 'Teacher';
+  celebrationYear: number;
+  senderUserId: string;
+  senderName: string;
+  senderRole: UserRole;
+  senderRoleLabel: 'Student' | 'Teacher' | 'Administrator';
+  message: string;
+  status: BirthdayWishStatus;
+  flaggedReason?: string;
+  moderatedBy?: string;
+  moderatedAt?: string;
+  createdAt: string;
+}
+
+/**
+ * Privacy-safe public representation of a birthday celebrant.
+ * NEVER exposes complete date of birth or birth year.
+ */
+export interface BirthdayCelebrantPublic {
+  userId: string;
+  fullName: string;
+  firstName: string;
+  role: 'Student' | 'Teacher';
+  roleDetail?: string;
+  avatarUrl?: string;
+  birthdayDisplayDate: string; // e.g. "December 12" (Month & Day ONLY)
+  celebrationYear: number;
+  wishesCount: number;
+  approvedWishes: BirthdayWish[];
+}
+
+/**
+ * Privacy-safe public representation of an upcoming birthday.
+ * NEVER exposes complete date of birth or birth year.
+ */
+export interface UpcomingBirthdayItem {
+  userId: string;
+  fullName: string;
+  firstName: string;
+  role: 'Student' | 'Teacher';
+  roleDetail?: string;
+  avatarUrl?: string;
+  birthdayDisplayDate: string; // e.g. "December 18" (Month & Day ONLY)
+  daysRemaining: number;
+}
+
+export interface BirthdayFeedPayload {
+  ghanaDate: string; // YYYY-MM-DD in Africa/Accra
+  timeZone: 'Africa/Accra';
+  settings: {
+    enabled: boolean;
+    animationsEnabled: boolean;
+    wishesEnabled: boolean;
+    requireWishApproval: boolean;
+    bannerStyle: BirthdayBannerStyle;
+    upcomingWindowDays: number;
+  };
+  celebrantsToday: BirthdayCelebrantPublic[];
+  upcomingBirthdays: UpcomingBirthdayItem[];
+}
+
+export interface AdminBirthdaysOverviewData {
+  ghanaDate: string;
+  timeZone: 'Africa/Accra';
+  settings: BirthdaySettings;
+  summary: {
+    celebrantsTodayCount: number;
+    upcomingBirthdaysCount: number;
+    totalWishes: number;
+    pendingWishes: number;
+    approvedWishes: number;
+    hiddenWishes: number;
+    profilesWithBirthdayCount: number;
+    optedInProfilesCount: number;
+    optedOutProfilesCount: number;
+  };
+  celebrantsToday: BirthdayCelebrantPublic[];
+  upcomingBirthdays: UpcomingBirthdayItem[];
+  wishes: BirthdayWish[];
+}
+
 

@@ -9,8 +9,19 @@ import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { getCourseCategory, resolveUserTrack } from '../lib/packages';
 import { formatGhanaDateTime } from '../lib/time';
-import type { AdmissionRequest, AssignmentSubmission, Course, LessonReminder, PaymentTransaction, VirtualClassroom } from '../types/lms';
+import type {
+  AdmissionRequest,
+  AssignmentSubmission,
+  BirthdayFeedPayload,
+  Course,
+  LessonReminder,
+  PaymentTransaction,
+  VirtualClassroom,
+} from '../types/lms';
 import { LogoIcon } from '../components/Layout';
+import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
+import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
+import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
 
 const ADMISSION_STATUS_LABELS: Record<AdmissionRequest['status'], string> = {
   pending_review: 'Under Review',
@@ -27,11 +38,25 @@ export const StudentPortalPage: React.FC = () => {
   const [myPayments, setMyPayments] = useState<PaymentTransaction[]>([]);
   const [virtualClassrooms, setVirtualClassrooms] = useState<VirtualClassroom[]>([]);
   const [reminders, setReminders] = useState<LessonReminder[]>([]);
+  const [birthdayFeed, setBirthdayFeed] = useState<BirthdayFeedPayload | null>(null);
   const [certificateCourse, setCertificateCourse] = useState<{
     courseTitle: string;
     certificateId: string;
     completedAt: string;
   } | null>(null);
+
+  const loadBirthdayFeed = async () => {
+    try {
+      const feed = await api.getBirthdayFeed();
+      setBirthdayFeed(feed);
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  useEffect(() => {
+    void loadBirthdayFeed();
+  }, [user?.id]);
 
   useEffect(() => {
     api
@@ -148,6 +173,15 @@ export const StudentPortalPage: React.FC = () => {
   return (
     <div className="pt-26 pb-20 px-6 min-h-screen bg-brand-offwhite">
       <div className="max-w-7xl mx-auto space-y-10">
+        {/* Automatic Birthday Celebration Banner */}
+        <div className="no-print">
+          <BirthdayCelebrationBanner
+            feed={birthdayFeed}
+            onRefreshFeed={loadBirthdayFeed}
+            compact
+          />
+        </div>
+
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-brand-navy/10 no-print">
           <div>
@@ -735,6 +769,12 @@ export const StudentPortalPage: React.FC = () => {
               </div>
             )}
           </section>
+        </div>
+
+        {/* Community Birthdays & Personal Birthday Privacy Controls */}
+        <div className="space-y-6 no-print">
+          <UpcomingBirthdaysSection feed={birthdayFeed} compact />
+          <BirthdayProfileCard onUpdated={loadBirthdayFeed} />
         </div>
       </div>
     </div>

@@ -31,6 +31,7 @@ export const DirectStudentEnrollModal: React.FC<DirectStudentEnrollModalProps> =
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [parentContact, setParentContact] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
   const [academicCategory, setAcademicCategory] = useState<LevelTrack>('JHS / BECE');
   const [gradeLevel, setGradeLevel] = useState('JHS 3 / BECE');
   const [shsProgramme, setShsProgramme] = useState<ShsProgramme>('Science');
@@ -66,6 +67,7 @@ export const DirectStudentEnrollModal: React.FC<DirectStudentEnrollModalProps> =
     setEmail('');
     setPhone('');
     setParentContact('');
+    setDateOfBirth('');
     setAcademicCategory('JHS / BECE');
     setGradeLevel('JHS 3 / BECE');
     setShsProgramme('Science');
@@ -116,6 +118,7 @@ export const DirectStudentEnrollModal: React.FC<DirectStudentEnrollModalProps> =
         email: email.trim().toLowerCase(),
         phone: phone.trim() || undefined,
         parentContact: parentContact.trim() || undefined,
+        dateOfBirth: dateOfBirth.trim() || undefined,
         academicCategory,
         gradeLevel,
         shsProgramme: academicCategory === 'SHS / WASSCE' ? shsProgramme : undefined,
@@ -315,6 +318,18 @@ export const DirectStudentEnrollModal: React.FC<DirectStudentEnrollModalProps> =
                     onChange={(e) => setParentContact(e.target.value)}
                     placeholder="Name & phone (e.g. Mrs. Boateng · 055 123 4567)"
                     className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
+                  <input
+                    type="date"
+                    min="1920-01-01"
+                    max={new Date().toISOString().slice(0, 10)}
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white tabular-nums"
                   />
                 </label>
 

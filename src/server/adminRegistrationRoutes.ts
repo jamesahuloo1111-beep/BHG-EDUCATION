@@ -19,6 +19,7 @@ import {
   type StoredUser,
 } from './db.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './mailer.ts';
+import { parseDateOfBirthInput } from './birthdays.ts';
 import { loadPersistedBlob, savePersistedBlob } from './storage.ts';
 import { getPackageById, resolveUserTrack, SHS_PROGRAMMES } from '../lib/packages.ts';
 import type {
@@ -639,6 +640,14 @@ export function registerAdminRegistrationRoutes(
       };
     }
 
+    const parsedDob = parseDateOfBirthInput(req.body?.dateOfBirth);
+    if (parsedDob.error) {
+      res.status(400).json({ error: parsedDob.error });
+      return;
+    }
+    const birthdayVisibility =
+      typeof req.body?.birthdayVisibility === 'boolean' ? req.body.birthdayVisibility : true;
+
     const newStudent: StoredUser = {
       id: studentId,
       studentCode,
@@ -652,6 +661,8 @@ export function registerAdminRegistrationRoutes(
       shsProgramme: resolvedTrack === 'SHS / WASSCE' ? shsProgramme || 'Science' : undefined,
       phone: phone || undefined,
       parentContact: parentContact || undefined,
+      dateOfBirth: parsedDob.value,
+      birthdayVisibility,
       selectedSubjects: derivedSubjects,
       selectedCourseIds,
       tuitionPackageId: pkg?.id,
@@ -750,6 +761,19 @@ export function registerAdminRegistrationRoutes(
     if (typeof req.body?.parentContact === 'string') {
       student.parentContact = sanitizeText(req.body.parentContact, 100) || undefined;
       changes.push('parent contact updated');
+    }
+    if ('dateOfBirth' in (req.body || {})) {
+      const parsedDob = parseDateOfBirthInput(req.body.dateOfBirth);
+      if (parsedDob.error) {
+        res.status(400).json({ error: parsedDob.error });
+        return;
+      }
+      student.dateOfBirth = parsedDob.value;
+      changes.push('date of birth updated');
+    }
+    if (typeof req.body?.birthdayVisibility === 'boolean') {
+      student.birthdayVisibility = req.body.birthdayVisibility;
+      changes.push(`birthdayVisibility=${req.body.birthdayVisibility}`);
     }
     if (typeof req.body?.academicCategory === 'string') {
       student.academicCategory = sanitizeText(req.body.academicCategory, 60) || undefined;

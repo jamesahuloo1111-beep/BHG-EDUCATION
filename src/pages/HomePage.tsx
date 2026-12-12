@@ -3,15 +3,31 @@ import { Link } from 'react-router-dom';
 import { Award, BookOpen, ChevronRight, GraduationCap, Home as HomeIcon, Mail, Phone, ShieldCheck, Video } from 'lucide-react';
 import { api } from '../lib/api';
 import { MEDIA_ASSETS } from '../lib/media';
-import type { Course } from '../types/lms';
+import type { BirthdayFeedPayload, Course } from '../types/lms';
 import { CourseCoverVisual } from '../components/CourseCoverVisual';
 import { LogoIcon } from '../components/Layout';
+import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
+import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
 
 export const HomePage: React.FC = () => {
   const [featuredCourses, setFeaturedCourses] = useState<Course[]>([]);
   const [loadingCourses, setLoadingCourses] = useState(true);
   const [coursesError, setCoursesError] = useState('');
   const [coursesReloadKey, setCoursesReloadKey] = useState(0);
+  const [birthdayFeed, setBirthdayFeed] = useState<BirthdayFeedPayload | null>(null);
+
+  const loadBirthdayFeed = async () => {
+    try {
+      const feed = await api.getBirthdayFeed();
+      setBirthdayFeed(feed);
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  useEffect(() => {
+    void loadBirthdayFeed();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -49,6 +65,15 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="pt-18">
+      {/* Automatic Birthday Celebration Banner (shown only on active birthdays) */}
+      {birthdayFeed?.settings.enabled && birthdayFeed.celebrantsToday.length > 0 && (
+        <div className="bg-brand-offwhite pt-6 px-6">
+          <div className="max-w-7xl mx-auto">
+            <BirthdayCelebrationBanner feed={birthdayFeed} onRefreshFeed={loadBirthdayFeed} />
+          </div>
+        </div>
+      )}
+
       {/* Split Hero Section */}
       <section className="luxury-gradient border-b border-brand-navy/10">
         <div className="max-w-7xl mx-auto px-6 py-16 lg:py-24">
@@ -492,6 +517,15 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Upcoming Community Birthdays */}
+      {birthdayFeed?.settings.enabled && (
+        <section className="py-14 px-6 bg-brand-offwhite border-b border-brand-navy/10">
+          <div className="max-w-7xl mx-auto">
+            <UpcomingBirthdaysSection feed={birthdayFeed} />
+          </div>
+        </section>
+      )}
 
       {/* Contact Administration */}
       <section id="contact" className="py-20 px-6 bg-white">

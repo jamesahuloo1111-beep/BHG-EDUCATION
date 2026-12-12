@@ -1,4 +1,5 @@
 import type {
+  AdminBirthdaysOverviewData,
   AdminExamsOverviewData,
   AdminNotification,
   AdminRegistrationCentreData,
@@ -8,6 +9,11 @@ import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
   AssignmentSubmission,
+  BirthdayBannerStyle,
+  BirthdayFeedPayload,
+  BirthdaySettings,
+  BirthdayWish,
+  BirthdayWishStatus,
   ClassroomAttendanceRecord,
   ClassroomChatMessage,
   ClassroomJoinMode,
@@ -200,6 +206,8 @@ export const api = {
     shsProgramme?: ShsProgramme;
     phone?: string;
     parentContact?: string;
+    dateOfBirth?: string;
+    birthdayVisibility?: boolean;
     role: 'student' | 'instructor';
     subjectSpecialization?: string;
     assignedSubjects?: TeacherAssignedSubject[];
@@ -460,6 +468,8 @@ export const api = {
     email: string;
     phone?: string;
     parentContact?: string;
+    dateOfBirth?: string;
+    birthdayVisibility?: boolean;
     academicCategory?: string;
     gradeLevel: string;
     shsProgramme?: ShsProgramme;
@@ -489,6 +499,8 @@ export const api = {
       name?: string;
       phone?: string;
       parentContact?: string;
+      dateOfBirth?: string;
+      birthdayVisibility?: boolean;
       academicCategory?: string;
       gradeLevel?: string;
       shsProgramme?: ShsProgramme;
@@ -1040,6 +1052,8 @@ export const api = {
     phone: string;
     location: string;
     gender?: string;
+    dateOfBirth?: string;
+    birthdayVisibility?: boolean;
     highestQualification?: string;
     schoolOrInstitution: string;
     courseOfStudy?: string;
@@ -1462,6 +1476,69 @@ export const api = {
         body: JSON.stringify(body),
       }
     ),
+
+  // ============================================================================
+  // BHG Birthday Celebration & Community Birthday Wishes System APIs
+  // ============================================================================
+
+  getBirthdayFeed: () =>
+    apiFetch<BirthdayFeedPayload>('/api/birthdays/feed', { cache: 'no-store' }),
+
+  updateProfileBirthday: (body: { dateOfBirth?: string; birthdayVisibility?: boolean }) =>
+    apiFetch<{ user: PublicUser; message: string }>('/api/profile/birthday', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  sendBirthdayWish: (celebrantUserId: string, message: string) =>
+    apiFetch<{ wish: BirthdayWish; pendingApproval: boolean; message: string }>(
+      `/api/birthdays/${encodeURIComponent(celebrantUserId)}/wishes`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      }
+    ),
+
+  deleteBirthdayWish: (wishId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/birthdays/wishes/${encodeURIComponent(wishId)}`, {
+      method: 'DELETE',
+    }),
+
+  getAdminBirthdaysOverview: () =>
+    apiFetch<AdminBirthdaysOverviewData>('/api/admin/birthdays/overview', {
+      cache: 'no-store',
+    }),
+
+  updateAdminBirthdaySettings: (
+    body: Partial<{
+      enabled: boolean;
+      animationsEnabled: boolean;
+      wishesEnabled: boolean;
+      requireWishApproval: boolean;
+      bannerStyle: BirthdayBannerStyle;
+      notificationsEnabled: boolean;
+      upcomingWindowDays: number;
+    }>
+  ) =>
+    apiFetch<{ settings: BirthdaySettings }>('/api/admin/birthdays/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  moderateAdminBirthdayWish: (wishId: string, status: BirthdayWishStatus) =>
+    apiFetch<{ wish: BirthdayWish }>(
+      `/api/admin/birthdays/wishes/${encodeURIComponent(wishId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      }
+    ),
+
+  deleteAdminBirthdayWish: (wishId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/admin/birthdays/wishes/${encodeURIComponent(wishId)}`, {
+      method: 'DELETE',
+    }),
 };
+
 
 

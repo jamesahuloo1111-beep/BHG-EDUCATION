@@ -88,6 +88,8 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [parentContact, setParentContact] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [birthdayVisibility, setBirthdayVisibility] = useState(true);
   const [gradeLevel, setGradeLevel] = useState('JHS 3 / BECE');
   const [shsProgramme, setShsProgramme] = useState<ShsProgramme>('Science');
   const [academicYear, setAcademicYear] = useState('');
@@ -120,6 +122,8 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
     setName(student.name);
     setPhone(student.phone || '');
     setParentContact(student.parentContact || '');
+    setDateOfBirth(student.dateOfBirth || '');
+    setBirthdayVisibility(student.birthdayVisibility !== false);
     setGradeLevel(student.gradeLevel || 'JHS 3 / BECE');
     setShsProgramme(student.shsProgramme || 'Science');
     setAcademicYear(student.academicYear || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`);
@@ -155,6 +159,8 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
         name: name.trim(),
         phone: phone.trim(),
         parentContact: parentContact.trim(),
+        dateOfBirth: dateOfBirth.trim(),
+        birthdayVisibility,
         academicCategory: studentTrack,
         gradeLevel,
         shsProgramme: studentTrack === 'SHS / WASSCE' ? shsProgramme : undefined,
@@ -458,6 +464,28 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                     <option value="suspended">Suspended</option>
                   </select>
                 </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
+                  <input
+                    type="date"
+                    min="1920-01-01"
+                    max={new Date().toISOString().slice(0, 10)}
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 text-sm bg-white tabular-nums"
+                  />
+                </label>
+                <div className="flex items-center pt-4">
+                  <label className="flex items-center gap-2 text-xs font-medium text-brand-navy cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={birthdayVisibility}
+                      onChange={(e) => setBirthdayVisibility(e.target.checked)}
+                      className="w-4 h-4 accent-brand-navy"
+                    />
+                    <span>Show birthday publicly (month &amp; day only)</span>
+                  </label>
+                </div>
               </div>
 
               <div className="space-y-2">

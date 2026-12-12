@@ -43,6 +43,7 @@ import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './src/server/
 import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
 import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationRoutes.ts';
 import { registerOnlineExamRoutes } from './src/server/exams.ts';
+import { parseDateOfBirthInput, registerBirthdayRoutes } from './src/server/birthdays.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
@@ -590,7 +591,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         req.path === '/exam-dates' ||
         req.path.startsWith('/exam-dates/') ||
         req.path === '/exams' ||
-        req.path.startsWith('/exams/');
+        req.path.startsWith('/exams/') ||
+        req.path === '/birthdays' ||
+        req.path.startsWith('/birthdays/') ||
+        req.path === '/profile/birthday';
       if (isNoStoreRoute) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       }
@@ -623,6 +627,9 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
             req.path === '/exam-dates' ||
             req.path === '/exams' ||
             req.path.startsWith('/exams/') ||
+            req.path === '/birthdays' ||
+            req.path.startsWith('/birthdays/') ||
+            req.path === '/profile/birthday' ||
             req.path === '/admissions' ||
             req.path === '/admissions/mine' ||
             req.path.startsWith('/payments/') ||
@@ -880,6 +887,13 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     const applicationId = requestedRole === 'instructor' ? `tapp_${crypto.randomUUID()}` : undefined;
     const studentPhone = sanitizeText(req.body?.phone, 40) || undefined;
     const parentContact = sanitizeText(req.body?.parentContact, 100) || undefined;
+    const parsedDob = parseDateOfBirthInput(req.body?.dateOfBirth);
+    if (parsedDob.error) {
+      res.status(400).json({ error: parsedDob.error });
+      return;
+    }
+    const birthdayVisibility =
+      typeof req.body?.birthdayVisibility === 'boolean' ? req.body.birthdayVisibility : true;
     const studentCode =
       requestedRole === 'student'
         ? `BHG-STU-${new Date().getFullYear()}-${crypto.randomInt(1000, 9999)}`
@@ -903,6 +917,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       invitationStatus: 'activated' as const,
       phone: studentPhone,
       parentContact,
+      dateOfBirth: parsedDob.value,
+      birthdayVisibility,
       isSuspended: false,
       teacherApplicationId: applicationId,
       grantedCourseIds: [],
@@ -3728,6 +3744,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       .join(', ')
       .slice(0, 200);
 
+    const parsedTeacherDob = parseDateOfBirthInput(req.body?.dateOfBirth);
+    if (parsedTeacherDob.error) {
+      res.status(400).json({ error: parsedTeacherDob.error });
+      return;
+    }
+    const teacherBirthdayVisibility =
+      typeof req.body?.birthdayVisibility === 'boolean' ? req.body.birthdayVisibility : true;
+
     const newUser = {
       id: userId,
       name: fullName,
@@ -3740,6 +3764,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       isSuspended: false,
       teacherApplicationId: applicationId,
       phone,
+      dateOfBirth: parsedTeacherDob.value,
+      birthdayVisibility: teacherBirthdayVisibility,
       schoolOrInstitution,
       qualifications,
       grantedCourseIds: [],
@@ -3758,6 +3784,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       phone,
       location,
       gender,
+      dateOfBirth: parsedTeacherDob.value,
+      birthdayVisibility: teacherBirthdayVisibility,
       highestQualification: highestQualification || undefined,
       schoolOrInstitution,
       courseOfStudy: courseOfStudy || undefined,
@@ -4873,6 +4901,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     requireVerifiedStaff,
     requireAdmin,
     extractBearer,
+  });
+
+  // --- BHG Birthday Celebration & Community Birthday Wishes System ---
+  registerBirthdayRoutes(app, {
+    requireAuth,
+    requireAdmin,
+    enrichPublicUser,
+    getClientIp,
   });
 
   app.use('/api', (_req, res) => {

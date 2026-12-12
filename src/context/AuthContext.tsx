@@ -17,6 +17,8 @@ interface AuthContextValue {
     shsProgramme?: ShsProgramme;
     phone?: string;
     parentContact?: string;
+    dateOfBirth?: string;
+    birthdayVisibility?: boolean;
     role: 'student' | 'instructor';
     subjectSpecialization?: string;
     assignedSubjects?: TeacherAssignedSubject[];
@@ -128,6 +130,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       shsProgramme?: ShsProgramme;
       phone?: string;
       parentContact?: string;
+      dateOfBirth?: string;
+      birthdayVisibility?: boolean;
       role: 'student' | 'instructor';
       subjectSpecialization?: string;
       assignedSubjects?: TeacherAssignedSubject[];
