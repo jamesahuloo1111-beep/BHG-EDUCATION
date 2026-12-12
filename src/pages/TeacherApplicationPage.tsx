@@ -42,6 +42,7 @@ import type {
   TeacherAssignedSubject,
   TeacherVerificationStatus,
 } from '../types/lms';
+import { DateOfBirthField } from '../components/DateOfBirthField';
 
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const MAX_CV_BYTES = 5 * 1024 * 1024;
@@ -432,6 +433,10 @@ export const TeacherApplicationPage: React.FC = () => {
     setError('');
     setNotice('');
 
+    if (!dateOfBirth) {
+      setError('Please select your complete date of birth (Day, Month, and Year).');
+      return;
+    }
     if (!photoFile) {
       setError('Please upload a clear, recent professional photograph (JPG, JPEG, PNG, or WEBP).');
       return;
@@ -1222,19 +1227,15 @@ export const TeacherApplicationPage: React.FC = () => {
                   />
                 </label>
 
-                <label className="block space-y-1.5">
-                  <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
-                  <input
-                    type="date"
-                    min="1920-01-01"
-                    max={new Date().toISOString().slice(0, 10)}
-                    value={dateOfBirth}
-                    onChange={(e) => setDateOfBirth(e.target.value)}
-                    className="w-full min-h-11 px-3.5 py-2.5 rounded-lg border border-brand-navy/20 bg-white focus:border-brand-navy outline-none text-sm tabular-nums"
-                  />
-                </label>
+                <DateOfBirthField
+                  required
+                  label="Date of Birth (Day, Month & Year)"
+                  value={dateOfBirth}
+                  onChange={setDateOfBirth}
+                  className="sm:col-span-2"
+                />
 
-                <div className="flex items-center sm:pt-5">
+                <div className="sm:col-span-2">
                   <label className="flex items-start gap-2.5 text-xs text-brand-navy/75 cursor-pointer">
                     <input
                       type="checkbox"

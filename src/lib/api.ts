@@ -410,6 +410,7 @@ export const api = {
     applicantName: string;
     contactEmail?: string;
     contactPhone?: string;
+    dateOfBirth?: string;
     gender?: string;
     gradeLevel?: string;
     schoolName?: string;

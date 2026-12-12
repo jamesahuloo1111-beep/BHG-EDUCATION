@@ -22,6 +22,7 @@ import {
 import { resolveUserTrack, SHS_PROGRAMMES } from '../lib/packages';
 import type { Course, ShsProgramme, TeacherAssignedSubject } from '../types/lms';
 import { LogoIcon } from '../components/Layout';
+import { DateOfBirthField } from '../components/DateOfBirthField';
 
 type PortalSection = 'student' | 'teacher' | 'admin';
 
@@ -70,6 +71,8 @@ export const LoginPage: React.FC = () => {
   const [teacherEmail, setTeacherEmail] = useState('');
   const [teacherPassword, setTeacherPassword] = useState('');
   const [teacherName, setTeacherName] = useState('');
+  const [teacherDob, setTeacherDob] = useState('');
+  const [teacherBirthdayVisibility, setTeacherBirthdayVisibility] = useState(true);
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedTeacherSubjects, setSelectedTeacherSubjects] = useState<TeacherAssignedSubject[]>([]);
 
@@ -289,6 +292,11 @@ export const LoginPage: React.FC = () => {
       if (studentMode === 'signin') {
         await login(studentEmail, studentPassword, 'student');
       } else {
+        if (!studentDob) {
+          setError('Please select your complete date of birth (Day, Month, and Year).');
+          setLoading(false);
+          return;
+        }
         const track = resolveUserTrack(studentGrade);
         await register({
           name: studentName,
@@ -324,6 +332,10 @@ export const LoginPage: React.FC = () => {
     e.preventDefault();
     setError('');
     setNotice('');
+    if (teacherMode === 'register' && !teacherDob) {
+      setError('Please select your complete date of birth (Day, Month, and Year).');
+      return;
+    }
     if (teacherMode === 'register' && selectedTeacherSubjects.length === 0) {
       setError('Please select at least 1 assigned teaching subject (you may choose 1, 2, 3, 4 or more).');
       return;
@@ -342,6 +354,8 @@ export const LoginPage: React.FC = () => {
           password: teacherPassword,
           gradeLevel: 'Faculty Tutor',
           role: 'instructor',
+          dateOfBirth: teacherDob.trim() || undefined,
+          birthdayVisibility: teacherBirthdayVisibility,
           subjectSpecialization: specializationLabel,
           assignedSubjects: selectedTeacherSubjects,
         });
@@ -763,17 +777,12 @@ export const LoginPage: React.FC = () => {
                         />
                       </label>
                       <div className="space-y-2">
-                        <label className="block space-y-1.5">
-                          <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
-                          <input
-                            type="date"
-                            min="1920-01-01"
-                            max={new Date().toISOString().slice(0, 10)}
-                            value={studentDob}
-                            onChange={(e) => setStudentDob(e.target.value)}
-                            className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white tabular-nums"
-                          />
-                        </label>
+                        <DateOfBirthField
+                          required
+                          label="Date of Birth (Day, Month & Year)"
+                          value={studentDob}
+                          onChange={setStudentDob}
+                        />
                         {studentDob && (
                           <label className="flex items-start gap-2.5 text-xs text-brand-navy/75 cursor-pointer">
                             <input
@@ -915,6 +924,27 @@ export const LoginPage: React.FC = () => {
                           placeholder="e.g. Mr. Daniel Owusu"
                         />
                       </label>
+                      <div className="space-y-2">
+                        <DateOfBirthField
+                          required
+                          label="Date of Birth (Day, Month & Year)"
+                          value={teacherDob}
+                          onChange={setTeacherDob}
+                        />
+                        {teacherDob && (
+                          <label className="flex items-start gap-2.5 text-xs text-brand-navy/75 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={teacherBirthdayVisibility}
+                              onChange={(e) => setTeacherBirthdayVisibility(e.target.checked)}
+                              className="mt-0.5 w-4 h-4 accent-brand-navy"
+                            />
+                            <span>
+                              Celebrate my birthday on the B.H.G portal (only month &amp; day are ever shown; birth year stays private).
+                            </span>
+                          </label>
+                        )}
+                      </div>
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-brand-navy">

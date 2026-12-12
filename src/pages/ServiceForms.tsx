@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import type { AdmissionRequest } from '../types/lms';
 import { LogoIcon } from '../components/Layout';
+import { DateOfBirthField } from '../components/DateOfBirthField';
 
 const SubmissionSuccess: React.FC<{ admission: AdmissionRequest }> = ({ admission }) => (
   <div className="text-center py-12 px-8 bg-white rounded-2xl border border-brand-gold/40 gold-shadow max-w-2xl mx-auto">
@@ -48,6 +49,7 @@ export const BECERegistrationPage: React.FC = () => {
   const [applicantName, setApplicantName] = useState(user?.name || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
   const [contactPhone, setContactPhone] = useState(user?.phone || '');
+  const [dateOfBirth, setDateOfBirth] = useState(user?.dateOfBirth || '');
   const [gender, setGender] = useState('');
 
   useEffect(() => {
@@ -55,7 +57,8 @@ export const BECERegistrationPage: React.FC = () => {
     setApplicantName((prev) => prev || user.name || '');
     setContactEmail((prev) => prev || user.email || '');
     if (user.phone) setContactPhone((prev) => prev || user.phone || '');
-  }, [user?.id, user?.name, user?.email, user?.phone]);
+    if (user.dateOfBirth) setDateOfBirth((prev) => prev || user.dateOfBirth || '');
+  }, [user?.id, user?.name, user?.email, user?.phone, user?.dateOfBirth]);
   const [schoolName, setSchoolName] = useState('');
   const [gradeLevel, setGradeLevel] = useState('Candidate / Private');
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([
@@ -87,6 +90,10 @@ export const BECERegistrationPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!dateOfBirth) {
+      setError('Please select your complete date of birth (Day, Month, and Year).');
+      return;
+    }
     if (selectedSubjects.length === 0) {
       setError('Please select at least one examination subject.');
       return;
@@ -98,6 +105,7 @@ export const BECERegistrationPage: React.FC = () => {
         applicantName,
         contactEmail,
         contactPhone,
+        dateOfBirth,
         gender,
         schoolName,
         gradeLevel,
@@ -173,6 +181,14 @@ export const BECERegistrationPage: React.FC = () => {
                       </select>
                     </label>
                   </div>
+
+                  <DateOfBirthField
+                    required
+                    label="Candidate Date of Birth (Day, Month & Year)"
+                    value={dateOfBirth}
+                    onChange={setDateOfBirth}
+                    helperText="Must match the candidate's official birth certificate (Day, Month, and Year)."
+                  />
 
                   <div className="grid md:grid-cols-2 gap-6">
                     <label className="block space-y-1.5">
@@ -296,6 +312,7 @@ export const HomeTuitionPage: React.FC = () => {
   const [applicantName, setApplicantName] = useState(user?.name || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
   const [contactPhone, setContactPhone] = useState(user?.phone || '');
+  const [dateOfBirth, setDateOfBirth] = useState(user?.dateOfBirth || '');
   const [gender, setGender] = useState('male');
 
   useEffect(() => {
@@ -303,7 +320,8 @@ export const HomeTuitionPage: React.FC = () => {
     setApplicantName((prev) => prev || user.name || '');
     setContactEmail((prev) => prev || user.email || '');
     if (user.phone) setContactPhone((prev) => prev || user.phone || '');
-  }, [user?.id, user?.name, user?.email, user?.phone]);
+    if (user.dateOfBirth) setDateOfBirth((prev) => prev || user.dateOfBirth || '');
+  }, [user?.id, user?.name, user?.email, user?.phone, user?.dateOfBirth]);
   const [teacherGenderPreference, setTeacherGenderPreference] = useState('none');
   const [region, setRegion] = useState<string>(GHANA_REGIONS[0]);
   const [location, setLocation] = useState('');
@@ -313,6 +331,10 @@ export const HomeTuitionPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!dateOfBirth) {
+      setError("Please select the student's complete date of birth (Day, Month, and Year).");
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await api.submitAdmission({
@@ -320,6 +342,7 @@ export const HomeTuitionPage: React.FC = () => {
         applicantName,
         contactEmail,
         contactPhone,
+        dateOfBirth,
         gender,
         teacherGenderPreference,
         location: `${location.trim()}, ${region}`,
@@ -440,6 +463,13 @@ export const HomeTuitionPage: React.FC = () => {
                     </label>
                   </div>
 
+                  <DateOfBirthField
+                    required
+                    label="Student’s Date of Birth (Day, Month & Year)"
+                    value={dateOfBirth}
+                    onChange={setDateOfBirth}
+                  />
+
                   <div className="grid md:grid-cols-2 gap-6">
                     <label className="block space-y-1.5">
                       <span className="text-xs font-semibold text-brand-navy">Region (Nationwide — Ghana)</span>
@@ -532,6 +562,7 @@ export const OnlineTuitionPage: React.FC = () => {
   const [applicantName, setApplicantName] = useState(user?.name || '');
   const [contactEmail, setContactEmail] = useState(user?.email || '');
   const [contactPhone, setContactPhone] = useState(user?.phone || '');
+  const [dateOfBirth, setDateOfBirth] = useState(user?.dateOfBirth || '');
   const [gender, setGender] = useState('');
   const [gradeLevel, setGradeLevel] = useState('');
   const [schoolName, setSchoolName] = useState('');
@@ -541,11 +572,16 @@ export const OnlineTuitionPage: React.FC = () => {
     setApplicantName((prev) => prev || user.name || '');
     setContactEmail((prev) => prev || user.email || '');
     if (user.phone) setContactPhone((prev) => prev || user.phone || '');
-  }, [user?.id, user?.name, user?.email, user?.phone]);
+    if (user.dateOfBirth) setDateOfBirth((prev) => prev || user.dateOfBirth || '');
+  }, [user?.id, user?.name, user?.email, user?.phone, user?.dateOfBirth]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!dateOfBirth) {
+      setError("Please select the student's complete date of birth (Day, Month, and Year).");
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await api.submitAdmission({
@@ -553,6 +589,7 @@ export const OnlineTuitionPage: React.FC = () => {
         applicantName,
         contactEmail,
         contactPhone,
+        dateOfBirth,
         gender,
         gradeLevel,
         schoolName,
@@ -689,6 +726,13 @@ export const OnlineTuitionPage: React.FC = () => {
                     />
                   </label>
                 </div>
+
+                <DateOfBirthField
+                  required
+                  label="Student Date of Birth (Day, Month & Year)"
+                  value={dateOfBirth}
+                  onChange={setDateOfBirth}
+                />
 
                 <div className="grid md:grid-cols-2 gap-6">
                   <label className="block space-y-1.5">

@@ -2691,6 +2691,11 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       res.status(400).json({ error: 'Please provide a valid contact email address.' });
       return;
     }
+    const parsedDob = parseDateOfBirthInput(req.body?.dateOfBirth);
+    if (parsedDob.error) {
+      res.status(400).json({ error: parsedDob.error });
+      return;
+    }
     const parsedSubjectCount = Number(req.body?.subjectCount);
     const safeSubjectCount =
       req.body?.subjectCount !== undefined && req.body?.subjectCount !== '' && Number.isFinite(parsedSubjectCount)
@@ -2708,6 +2713,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       applicantName,
       contactEmail: rawEmail || session?.email || undefined,
       contactPhone: sanitizeText(req.body?.contactPhone, 40) || undefined,
+      dateOfBirth: parsedDob.value,
       gender: sanitizeText(req.body?.gender, 20) || undefined,
       gradeLevel: sanitizeText(req.body?.gradeLevel, 60) || undefined,
       schoolName: sanitizeText(req.body?.schoolName, 120) || undefined,
@@ -2725,6 +2731,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     const db = getDb();
     db.admissions.unshift(record);
+    if (session?.userId && parsedDob.value) {
+      const linkedUser = db.users.find((u) => u.id === session.userId);
+      if (linkedUser && !linkedUser.dateOfBirth) {
+        linkedUser.dateOfBirth = parsedDob.value;
+      }
+    }
     pushAdminNotification(db, {
       type: 'admission_submitted',
       title: `New ${type === 'bece' ? 'BECE' : type === 'home-tuition' ? 'Home Tuition' : 'Online Tuition'} Application`,

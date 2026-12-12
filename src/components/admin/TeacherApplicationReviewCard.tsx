@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -30,6 +31,7 @@ import {
   resolveTeacherApplicationStatus,
 } from '../../lib/teacherApplicationStatus';
 import { formatGhanaDateTime } from '../../lib/time';
+import { formatFullDateOfBirth } from '../DateOfBirthField';
 import type {
   PublicUser,
   TeacherApplication,
@@ -398,6 +400,12 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
                     <MapPin className="w-3.5 h-3.5 text-brand-gold shrink-0" />
                     <span>{app.location}</span>
                   </p>
+                  {app.dateOfBirth && (
+                    <p className="flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-brand-gold shrink-0" />
+                      <span className="tabular-nums">DOB: {formatFullDateOfBirth(app.dateOfBirth)}</span>
+                    </p>
+                  )}
                 </div>
               </div>
 

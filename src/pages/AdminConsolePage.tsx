@@ -45,6 +45,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
+import { formatFullDateOfBirth } from '../components/DateOfBirthField';
 import { getCourseCategory, resolveUserTrack, SHS_PROGRAMMES } from '../lib/packages';
 import {
   LEVEL_META,
@@ -3211,6 +3212,7 @@ export const AdminConsolePage: React.FC = () => {
                       <p className="font-semibold text-brand-navy">{adm.applicantName}</p>
                       <p className="text-xs text-brand-navy/65">
                         {adm.contactPhone || 'No phone'} · {adm.contactEmail || 'No email'}
+                        {adm.dateOfBirth ? ` · DOB: ${formatFullDateOfBirth(adm.dateOfBirth)}` : ''}
                         {adm.location ? ` · ${adm.location}` : ''}
                         {adm.subjects?.length ? ` · ${adm.subjects.length} BECE subjects` : ''}
                       </p>

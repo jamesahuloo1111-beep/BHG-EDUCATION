@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Cake, CheckCircle2, Eye, EyeOff, Lock, Save } from 'lucide-react';
 import { api } from '../../lib/api';
-import { getTodayGhanaDate } from '../../lib/time';
 import { useAuth } from '../../context/AuthContext';
+import { DateOfBirthField } from '../DateOfBirthField';
 
 interface BirthdayProfileCardProps {
   onUpdated?: () => void;
@@ -49,8 +49,6 @@ export const BirthdayProfileCard: React.FC<BirthdayProfileCardProps> = ({ onUpda
     }
   };
 
-  const maxDateIso = getTodayGhanaDate();
-
   return (
     <section className="bg-white rounded-2xl border border-brand-navy/10 p-5 sm:p-6 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-brand-navy/10">
@@ -96,23 +94,15 @@ export const BirthdayProfileCard: React.FC<BirthdayProfileCardProps> = ({ onUpda
 
       <form onSubmit={handleSave} className="space-y-4">
         <div className="grid sm:grid-cols-2 gap-4 items-start">
-          <label className="block space-y-1.5">
-            <span className="text-xs font-semibold text-brand-navy">Date of Birth</span>
-            <input
-              type="date"
-              min="1920-01-01"
-              max={maxDateIso}
-              value={dateOfBirth}
-              onChange={(e) => {
-                setDateOfBirth(e.target.value);
-                setFeedback('');
-              }}
-              className="w-full min-h-11 px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white tabular-nums"
-            />
-            <span className="block text-[11px] text-brand-navy/60">
-              Detected automatically each year in Ghana local time (Africa/Accra).
-            </span>
-          </label>
+          <DateOfBirthField
+            label="Date of Birth (Day, Month & Year)"
+            value={dateOfBirth}
+            onChange={(val) => {
+              setDateOfBirth(val);
+              setFeedback('');
+            }}
+            helperText="Detected automatically each year in Ghana local time (Africa/Accra)."
+          />
 
           <div className="space-y-2 sm:pt-6">
             <label className="flex items-start gap-3 p-3 rounded-xl bg-brand-offwhite border border-brand-navy/10 cursor-pointer">

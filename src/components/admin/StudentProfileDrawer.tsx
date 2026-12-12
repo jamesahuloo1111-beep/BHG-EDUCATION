@@ -17,6 +17,7 @@ import {
 import { api } from '../../lib/api';
 import { resolveUserTrack, SHS_PROGRAMMES, TUITION_PACKAGES } from '../../lib/packages';
 import { formatGhanaDateTime } from '../../lib/time';
+import { DateOfBirthField, formatFullDateOfBirth } from '../DateOfBirthField';
 import type {
   AdmissionRequest,
   Course,
@@ -464,17 +465,13 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                     <option value="suspended">Suspended</option>
                   </select>
                 </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
-                  <input
-                    type="date"
-                    min="1920-01-01"
-                    max={new Date().toISOString().slice(0, 10)}
-                    value={dateOfBirth}
-                    onChange={(e) => setDateOfBirth(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 text-sm bg-white tabular-nums"
-                  />
-                </label>
+                <DateOfBirthField
+                  compact
+                  label="Date of Birth (Day, Month & Year)"
+                  value={dateOfBirth}
+                  onChange={setDateOfBirth}
+                  className="sm:col-span-2"
+                />
                 <div className="flex items-center pt-4">
                   <label className="flex items-center gap-2 text-xs font-medium text-brand-navy cursor-pointer">
                     <input
@@ -854,7 +851,8 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                           <span className="capitalize">{adm.status.replace(/_/g, ' ')}</span>
                         </p>
                         <p className="text-brand-navy/65">
-                          Subjects: {adm.subjects.join(', ') || 'None specified'} · Submitted{' '}
+                          {adm.dateOfBirth ? `DOB: ${formatFullDateOfBirth(adm.dateOfBirth)} · ` : ''}
+                          Subjects: {adm.subjects?.length ? adm.subjects.join(', ') : 'None specified'} · Submitted{' '}
                           {formatGhanaDateTime(adm.createdAt)}
                         </p>
                       </div>

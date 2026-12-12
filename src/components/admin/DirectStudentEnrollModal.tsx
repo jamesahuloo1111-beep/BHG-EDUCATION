@@ -3,6 +3,7 @@ import { CheckCircle2, Copy, KeyRound, ShieldCheck, UserPlus, X } from 'lucide-r
 import { api } from '../../lib/api';
 import { resolveUserTrack, SHS_PROGRAMMES, TUITION_PACKAGES } from '../../lib/packages';
 import type { Course, LevelTrack, PublicUser, ShsProgramme, StudentAdmissionStatus } from '../../types/lms';
+import { DateOfBirthField } from '../DateOfBirthField';
 
 interface DirectStudentEnrollModalProps {
   open: boolean;
@@ -321,17 +322,13 @@ export const DirectStudentEnrollModal: React.FC<DirectStudentEnrollModalProps> =
                   />
                 </label>
 
-                <label className="block space-y-1">
-                  <span className="text-xs font-semibold text-brand-navy">Date of Birth (Optional)</span>
-                  <input
-                    type="date"
-                    min="1920-01-01"
-                    max={new Date().toISOString().slice(0, 10)}
-                    value={dateOfBirth}
-                    onChange={(e) => setDateOfBirth(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white tabular-nums"
-                  />
-                </label>
+                <DateOfBirthField
+                  compact
+                  label="Date of Birth (Day, Month & Year)"
+                  value={dateOfBirth}
+                  onChange={setDateOfBirth}
+                  className="sm:col-span-2"
+                />
 
                 <label className="block space-y-1">
                   <span className="text-xs font-semibold text-brand-navy">Academic Category *</span>
