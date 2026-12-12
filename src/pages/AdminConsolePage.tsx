@@ -77,6 +77,7 @@ import { StudentProfileDrawer } from '../components/admin/StudentProfileDrawer';
 import { TeacherApplicationReviewCard } from '../components/admin/TeacherApplicationReviewCard';
 import { AdminExamsPanel } from '../components/admin/AdminExamsPanel';
 import { AdminBirthdaysPanel } from '../components/admin/AdminBirthdaysPanel';
+import { AdminTeacherPromptsPanel } from '../components/admin/AdminTeacherPromptsPanel';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import {
   TEACHER_APPLICATION_STATUSES,
@@ -3039,7 +3040,9 @@ export const AdminConsolePage: React.FC = () => {
         )}
 
         {tab === 'routine' && (
-          <div className="grid lg:grid-cols-12 gap-8">
+          <div className="space-y-6">
+            {isAdmin && <AdminTeacherPromptsPanel />}
+            <div className="grid lg:grid-cols-12 gap-8">
             <form
               onSubmit={handleCreateRoutineSlot}
               className="lg:col-span-5 bg-white rounded-xl border border-brand-navy/10 p-6 space-y-4"
@@ -3182,6 +3185,7 @@ export const AdminConsolePage: React.FC = () => {
                 ))}
               </div>
             </div>
+          </div>
           </div>
         )}
 

@@ -44,6 +44,7 @@ import type {
   TeacherAssignedSubject,
   VirtualClassroom,
 } from '../types/lms';
+import { TeacherMorningClassPromptSection } from '../components/teacher/TeacherMorningClassPromptSection';
 
 export const TeacherSchedulePage: React.FC = () => {
   const { user, authLoading, sessionExpiredNotice, logout, refreshMe } = useAuth();
@@ -541,6 +542,9 @@ export const TeacherSchedulePage: React.FC = () => {
             </Link>
           )}
         </div>
+
+        {/* Morning Class Prompt & 12-Hour WhatsApp Alerts */}
+        <TeacherMorningClassPromptSection teacherName={user.name} compact />
 
         {/* Summary KPI Bar */}
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">

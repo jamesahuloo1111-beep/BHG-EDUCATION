@@ -27,6 +27,7 @@ import { TeacherExamManager } from '../components/exams/TeacherExamManager';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
 import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
+import { TeacherMorningClassPromptSection } from '../components/teacher/TeacherMorningClassPromptSection';
 import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
@@ -566,6 +567,9 @@ export const TeacherDashboardPage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Morning Class Prompt & 12-Hour WhatsApp Alerts */}
+        <TeacherMorningClassPromptSection teacherName={user?.name} />
 
         {/* 4 Summary KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

@@ -3,6 +3,7 @@ import type {
   AdminExamsOverviewData,
   AdminNotification,
   AdminRegistrationCentreData,
+  AdminTeacherPromptsOverviewResponse,
   AdmissionRequest,
   AdmissionStatus,
   AdmissionType,
@@ -58,10 +59,13 @@ import type {
   SubmittedDocumentEntry,
   TeacherApplication,
   TeacherAssignedSubject,
+  TeacherClassPromptPreferences,
+  TeacherClassPromptRecord,
   TeacherDashboardData,
   TeacherExamNotification,
   TeacherExamPermissions,
   TeacherMediaAssetRef,
+  TeacherMorningPromptsResponse,
   VirtualClassroom,
 } from '../types/lms';
 
@@ -1539,7 +1543,58 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/admin/birthdays/wishes/${encodeURIComponent(wishId)}`, {
       method: 'DELETE',
     }),
+
+  // --- Teacher Morning Class Prompts & 12-Hour WhatsApp Alerts ---
+  getTeacherClassPrompts: () =>
+    apiFetch<TeacherMorningPromptsResponse>('/api/teacher/class-prompts', {
+      cache: 'no-store',
+    }),
+
+  updateTeacherClassPromptPreferences: (body: {
+    whatsappPhone?: string;
+    whatsappEnabled?: boolean;
+    portalPromptEnabled?: boolean;
+  }) =>
+    apiFetch<{ preferences: TeacherClassPromptPreferences; message: string }>(
+      '/api/teacher/class-prompts/preferences',
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  acknowledgeTeacherClassPrompt: (promptId: string) =>
+    apiFetch<{ prompt: TeacherClassPromptRecord; message: string }>(
+      `/api/teacher/class-prompts/${encodeURIComponent(promptId)}/acknowledge`,
+      {
+        method: 'POST',
+      }
+    ),
+
+  sendTeacherClassPromptWhatsapp: (promptId: string) =>
+    apiFetch<{
+      prompt: TeacherClassPromptRecord;
+      deliveredAutomatically: boolean;
+      whatsappClickUrl?: string;
+      message: string;
+    }>(`/api/teacher/class-prompts/${encodeURIComponent(promptId)}/send-whatsapp`, {
+      method: 'POST',
+    }),
+
+  getAdminTeacherClassPrompts: () =>
+    apiFetch<AdminTeacherPromptsOverviewResponse>('/api/admin/teacher-class-prompts', {
+      cache: 'no-store',
+    }),
+
+  dispatchDueTeacherClassPrompts: () =>
+    apiFetch<{ processedCount: number; dispatchedWhatsappCount: number; message: string }>(
+      '/api/admin/teacher-class-prompts/dispatch-due',
+      {
+        method: 'POST',
+      }
+    ),
 };
+
 
 
 

@@ -26,6 +26,7 @@ import type {
   RoutineSlot,
   StoredExamMediaAsset,
   TeacherApplication,
+  TeacherClassPromptRecord,
   TeacherDocumentRef,
   TeacherExamNotification,
   TeacherMediaAssetRef,
@@ -146,6 +147,7 @@ export interface LmsDatabase {
   examMediaAssets: StoredExamMediaAsset[];
   birthdayWishes: BirthdayWish[];
   birthdaySettings: BirthdaySettings;
+  teacherClassPrompts: TeacherClassPromptRecord[];
 }
 
 export const DEFAULT_BIRTHDAY_SETTINGS: BirthdaySettings = {
@@ -323,6 +325,7 @@ function createInitialDb(): LmsDatabase {
     examMediaAssets: [],
     birthdayWishes: [],
     birthdaySettings: { ...DEFAULT_BIRTHDAY_SETTINGS },
+    teacherClassPrompts: [],
   };
 }
 
@@ -388,6 +391,7 @@ function isValidPartialDbObject(candidate: unknown): candidate is Partial<LmsDat
     'examNotifications',
     'examMediaAssets',
     'birthdayWishes',
+    'teacherClassPrompts',
   ];
   for (const key of arrayKeys) {
     if (key in obj && obj[key] !== undefined && !Array.isArray(obj[key])) {
@@ -674,6 +678,7 @@ function normalizeParsedDb(
             ...parsed.birthdaySettings,
           }
         : { ...DEFAULT_BIRTHDAY_SETTINGS },
+    teacherClassPrompts: Array.isArray(parsed.teacherClassPrompts) ? parsed.teacherClassPrompts : [],
   };
 }
 
@@ -1268,9 +1273,19 @@ export function toPublicUser(user: StoredUser): PublicUser {
     suspensionReason: user.suspensionReason,
     teacherApplicationId: user.teacherApplicationId,
     phone: user.phone,
+    whatsappPhone: user.whatsappPhone,
     parentContact: user.parentContact,
     dateOfBirth: user.dateOfBirth,
     birthdayVisibility: user.birthdayVisibility !== false,
+    classPromptPreferences: user.classPromptPreferences
+      ? {
+          whatsappEnabled: user.classPromptPreferences.whatsappEnabled !== false,
+          portalPromptEnabled: user.classPromptPreferences.portalPromptEnabled !== false,
+          leadHours: user.classPromptPreferences.leadHours || 12,
+          whatsappPhone: user.classPromptPreferences.whatsappPhone || user.whatsappPhone || user.phone,
+          updatedAt: user.classPromptPreferences.updatedAt,
+        }
+      : undefined,
     schoolOrInstitution: user.schoolOrInstitution,
     qualifications: user.qualifications,
     grantedCourseIds: Array.isArray(user.grantedCourseIds) ? user.grantedCourseIds : [],

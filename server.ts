@@ -44,6 +44,7 @@ import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
 import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationRoutes.ts';
 import { registerOnlineExamRoutes } from './src/server/exams.ts';
 import { parseDateOfBirthInput, registerBirthdayRoutes } from './src/server/birthdays.ts';
+import { registerTeacherClassPromptRoutes } from './src/server/teacherClassPrompts.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
@@ -4956,6 +4957,15 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     requireAdmin,
     enrichPublicUser,
     getClientIp,
+  });
+
+  // --- Teacher Morning Class Prompts & 12-Hour WhatsApp Alerts ---
+  registerTeacherClassPromptRoutes(app, {
+    requireVerifiedStaff,
+    requireAdmin,
+    enrichPublicUser,
+    resolvePublicBaseUrl,
+    isServerlessEnvironment: effectiveServerless,
   });
 
   app.use('/api', (_req, res) => {

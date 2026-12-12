@@ -195,9 +195,11 @@ export interface PublicUser {
   suspensionReason?: string;
   teacherApplicationId?: string;
   phone?: string;
+  whatsappPhone?: string;
   parentContact?: string;
   dateOfBirth?: string;
   birthdayVisibility?: boolean;
+  classPromptPreferences?: TeacherClassPromptPreferences;
   schoolOrInstitution?: string;
   qualifications?: string;
   grantedCourseIds: string[];
@@ -1070,5 +1072,110 @@ export interface AdminBirthdaysOverviewData {
   upcomingBirthdays: UpcomingBirthdayItem[];
   wishes: BirthdayWish[];
 }
+
+// --- Teacher Morning Class Prompts & 12-Hour WhatsApp Alerts ---
+
+export type TeacherClassPromptSource = 'virtual_classroom' | 'routine_slot' | 'live_session';
+
+export type TeacherWhatsappDeliveryStatus =
+  | 'scheduled'
+  | 'sent'
+  | 'ready_manual'
+  | 'failed'
+  | 'missing_phone'
+  | 'disabled';
+
+export interface TeacherClassPromptPreferences {
+  whatsappEnabled: boolean;
+  portalPromptEnabled: boolean;
+  leadHours: number; // default 12 hours
+  whatsappPhone?: string;
+  updatedAt?: string;
+}
+
+export interface TeacherClassPromptRecord {
+  id: string;
+  dedupKey: string;
+  teacherId: string;
+  teacherName: string;
+  teacherPhone?: string;
+  sourceType: TeacherClassPromptSource;
+  sourceId: string;
+  subjectName: string;
+  level: LevelTrack;
+  className?: string;
+  topic: string;
+  occurrenceDate: string; // YYYY-MM-DD in Africa/Accra
+  classTimeLabel: string; // e.g. "16:00 GMT"
+  classStartIso: string;
+  durationMinutes: number;
+  joinPath: string;
+  triggerAtIso: string; // classStartIso - leadHours (12h)
+  leadHours: number;
+  whatsappMessage: string;
+  whatsappStatus: TeacherWhatsappDeliveryStatus;
+  whatsappProvider?: 'meta_cloud' | 'twilio' | 'manual_link';
+  whatsappSentAt?: string;
+  whatsappMessageId?: string;
+  whatsappError?: string;
+  whatsappClickUrl?: string;
+  acknowledgedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeacherUpcomingClassPreview {
+  sourceType: TeacherClassPromptSource;
+  sourceId: string;
+  subjectName: string;
+  level: LevelTrack;
+  className?: string;
+  topic: string;
+  occurrenceDate: string;
+  classTimeLabel: string;
+  classStartIso: string;
+  durationMinutes: number;
+  joinPath: string;
+  triggerAtIso: string;
+}
+
+export interface TeacherMorningPromptsResponse {
+  ghanaDate: string; // YYYY-MM-DD
+  ghanaTimeLabel: string; // e.g. "07:15 GMT"
+  ghanaGreeting: 'Good morning' | 'Good afternoon' | 'Good evening';
+  isMorningWindow: boolean;
+  timeZone: 'Africa/Accra';
+  leadHours: number;
+  whatsappProviderConfigured: boolean;
+  whatsappProviderName: 'Meta WhatsApp Cloud API' | 'Twilio WhatsApp' | 'WhatsApp Direct Link';
+  preferences: TeacherClassPromptPreferences;
+  todayPrompts: TeacherClassPromptRecord[];
+  upcoming12hPrompts: TeacherClassPromptRecord[];
+  nextUpcomingClasses: TeacherUpcomingClassPreview[];
+  summary: {
+    classesTodayCount: number;
+    within12HoursCount: number;
+    unacknowledgedCount: number;
+    whatsappSentCount: number;
+  };
+}
+
+export interface AdminTeacherPromptsOverviewResponse {
+  ghanaDate: string;
+  ghanaTimeLabel: string;
+  timeZone: 'Africa/Accra';
+  whatsappProviderConfigured: boolean;
+  whatsappProviderName: 'Meta WhatsApp Cloud API' | 'Twilio WhatsApp' | 'WhatsApp Direct Link';
+  summary: {
+    totalActivePrompts: number;
+    classesTodayCount: number;
+    whatsappSentCount: number;
+    awaitingManualCount: number;
+    missingPhoneCount: number;
+    acknowledgedCount: number;
+  };
+  prompts: TeacherClassPromptRecord[];
+}
+
 
 
