@@ -179,7 +179,7 @@ export const CoursesPage: React.FC = () => {
         <div className="mb-8 bg-white rounded-xl border border-brand-gold/40 p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-0.5">
             <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
-              Monthly Tuition Packages · GHS 400 – GHS 700 / month
+              Online Monthly Tuition Plans · GHS 400 – GHS 700 / month
             </p>
             <p className="text-sm text-brand-navy/80">
               Choose Core Only or Core + 1 to 5 Electives and send an instant Mobile Money payment prompt to your phone.
@@ -189,7 +189,7 @@ export const CoursesPage: React.FC = () => {
             to="/packages"
             className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-5 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
           >
-            Choose Package & Pay <ChevronRight className="w-3.5 h-3.5" />
+            Choose Online Plan &amp; Pay <ChevronRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 

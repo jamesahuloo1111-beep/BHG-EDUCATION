@@ -105,8 +105,10 @@ interface ChunkedBlobManifest {
   totalBytes: number;
 }
 
+export type PersistedBlobNamespace = 'teacher-docs' | 'student-docs' | 'classroom-materials' | 'exam-media';
+
 export async function savePersistedBlob(
-  namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
+  namespace: PersistedBlobNamespace,
   storageFileName: string,
   buffer: Buffer
 ): Promise<boolean> {
@@ -148,7 +150,7 @@ export async function savePersistedBlob(
 }
 
 export async function loadPersistedBlob(
-  namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
+  namespace: PersistedBlobNamespace,
   storageFileName: string
 ): Promise<Buffer | null> {
   const cfg = getRemoteKvConfig();
@@ -186,7 +188,7 @@ export async function loadPersistedBlob(
 }
 
 export async function deletePersistedBlob(
-  namespace: 'teacher-docs' | 'student-docs' | 'classroom-materials',
+  namespace: PersistedBlobNamespace,
   storageFileName: string
 ): Promise<void> {
   const cfg = getRemoteKvConfig();

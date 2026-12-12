@@ -232,9 +232,34 @@ export function registerAdminRegistrationRoutes(
     return { token, activationCode, inviteUrl, expiresAt };
   }
 
+  const inviteLookupRateMap = new Map<string, number[]>();
+  function checkInviteLookupLimit(req: Request): boolean {
+    const xff = req.headers['x-forwarded-for'];
+    const ip = typeof xff === 'string' && xff.trim() ? xff.split(',')[0].trim() : req.ip || 'unknown';
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const recent = (inviteLookupRateMap.get(ip) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= 30) {
+      inviteLookupRateMap.set(ip, recent);
+      return false;
+    }
+    recent.push(now);
+    inviteLookupRateMap.set(ip, recent);
+    if (inviteLookupRateMap.size > 1000) {
+      for (const [k, list] of inviteLookupRateMap.entries()) {
+        if (list.every((ts) => now - ts >= windowMs)) inviteLookupRateMap.delete(k);
+      }
+    }
+    return true;
+  }
+
   // --- Public Safe Check for Student Invitation Link ---
   app.get('/api/auth/invite-info', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (!checkInviteLookupLimit(req)) {
+      res.status(429).json({ valid: false, error: 'Too many invitation checks. Please wait 15 minutes and try again.' });
+      return;
+    }
     const email = sanitizeText(req.query.email, 120).toLowerCase();
     const token = sanitizeText(req.query.token, 160);
     if (!isValidEmail(email) || !token) {

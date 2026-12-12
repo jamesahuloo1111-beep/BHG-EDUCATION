@@ -6,6 +6,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import {
   getDb,
   getStorageDiagnostics,
+  isRemoteStorageConfigured,
   resolveWritableDataDir,
   sanitizeText,
   saveDb,
@@ -1174,6 +1175,7 @@ export function registerVirtualClassroomRoutes(
             // ignore cleanup error
           }
         }
+        await deletePersistedBlob('classroom-materials', mat.storageFileName).catch(() => {});
       }
     }
     db.classroomMaterials = db.classroomMaterials.filter((m) => m.classroomId !== classroom.id);
@@ -1882,22 +1884,50 @@ export function registerVirtualClassroomRoutes(
       return;
     }
 
-    const allowedMimes = new Set([
-      'application/pdf',
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      'application/vnd.ms-powerpoint',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'image/png',
-      'image/jpeg',
-      'text/plain',
-    ]);
+    const allowedMimeToExt: Record<string, string> = {
+      'application/pdf': '.pdf',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+      'application/vnd.ms-powerpoint': '.ppt',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+      'image/png': '.png',
+      'image/jpeg': '.jpg',
+      'text/plain': '.txt',
+    };
+
+    const hasValidMaterialSignature = (mime: string, buf: Buffer): boolean => {
+      if (mime === 'application/pdf') {
+        return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+      }
+      if (mime === 'image/png') {
+        return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+      }
+      if (mime === 'image/jpeg') {
+        return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      }
+      if (
+        mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+        mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      ) {
+        return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05);
+      }
+      if (mime === 'application/vnd.ms-powerpoint') {
+        return buf.length >= 4 && buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+      }
+      if (mime === 'text/plain') {
+        if (buf.includes(0x00)) return false;
+        const sample = buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8');
+        return !/<\s*(script|html|iframe|svg)\b/i.test(sample);
+      }
+      return false;
+    };
 
     let storageFileName: string | undefined;
     let sizeBytes: number | undefined;
     let safeOriginalName: string | undefined;
 
     if (base64Data) {
-      if (!allowedMimes.has(mimeType)) {
+      const safeExt = allowedMimeToExt[mimeType];
+      if (!safeExt) {
         res.status(400).json({
           error: 'Unsupported file format. Upload PDF, PPTX, PPT, DOCX, PNG, JPG, or TXT teaching files.',
         });
@@ -1909,9 +1939,14 @@ export function registerVirtualClassroomRoutes(
         res.status(400).json({ error: 'File must be between 1 byte and 5 MB.' });
         return;
       }
+      if (!hasValidMaterialSignature(mimeType, buf)) {
+        res.status(400).json({
+          error: 'Uploaded file content does not match the declared teaching file format. Please upload a valid file.',
+        });
+        return;
+      }
 
-      const ext = path.extname(fileName || '').replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10) || '.bin';
-      const generatedName = `${classroom.id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+      const generatedName = `${classroom.id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`;
       const materialsDir = resolveClassroomMaterialsDir();
       const targetPath = path.resolve(materialsDir, generatedName);
       if (!targetPath.startsWith(materialsDir + path.sep)) {
@@ -1920,10 +1955,22 @@ export function registerVirtualClassroomRoutes(
       }
 
       fs.writeFileSync(targetPath, buf);
-      await savePersistedBlob('classroom-materials', generatedName, buf);
+      const persistedOk = await savePersistedBlob('classroom-materials', generatedName, buf);
+      if (isRemoteStorageConfigured() && !persistedOk) {
+        try {
+          if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+        } catch {
+          // ignore cleanup failure
+        }
+        res.status(503).json({
+          error: 'Unable to persist teaching material to cloud storage right now. Please try again.',
+        });
+        return;
+      }
       storageFileName = generatedName;
       sizeBytes = buf.length;
-      safeOriginalName = fileName || `material${ext}`;
+      const cleanBase = path.basename(fileName || `material${safeExt}`).replace(/["\\\r\n]/g, '_');
+      safeOriginalName = cleanBase || `material${safeExt}`;
     } else if (!noteContent) {
       res.status(400).json({ error: 'Please attach a teaching file or provide lesson note content.' });
       return;

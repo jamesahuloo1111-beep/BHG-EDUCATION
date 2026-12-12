@@ -365,7 +365,7 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
                 <a
                   href={photoStreamUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   title="Open full-size photograph"
                   className="block w-36 h-36 rounded-xl overflow-hidden border-2 border-brand-gold/50 bg-white shadow-xs"
                 >

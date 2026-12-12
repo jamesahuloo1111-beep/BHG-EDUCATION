@@ -27,6 +27,7 @@ const PackagesPage = lazyNamed(() => import('./pages/PackagesPage'), 'PackagesPa
 const BECERegistrationPage = lazyNamed(() => import('./pages/ServiceForms'), 'BECERegistrationPage');
 const HomeTuitionPage = lazyNamed(() => import('./pages/ServiceForms'), 'HomeTuitionPage');
 const OnlineTuitionPage = lazyNamed(() => import('./pages/ServiceForms'), 'OnlineTuitionPage');
+const StudentExamRunnerPage = lazyNamed(() => import('./pages/StudentExamRunnerPage'), 'StudentExamRunnerPage');
 const StudentPortalPage = lazyNamed(() => import('./pages/StudentPortalPage'), 'StudentPortalPage');
 const TeacherApplicationPage = lazyNamed(() => import('./pages/TeacherApplicationPage'), 'TeacherApplicationPage');
 const TeacherDashboardPage = lazyNamed(() => import('./pages/TeacherDashboardPage'), 'TeacherDashboardPage');
@@ -96,6 +97,7 @@ export default function App() {
                     <Route path="/classroom" element={<LiveClassroomPage />} />
                     <Route path="/meetings" element={<MeetingsPage />} />
                     <Route path="/portal" element={<StudentPortalPage />} />
+                    <Route path="/exams/:examId" element={<StudentExamRunnerPage />} />
                     <Route path="/admin" element={<AdminConsolePage />} />
                     <Route path="/teacher" element={<TeacherDashboardPage />} />
                     <Route path="/teacher/schedule" element={<TeacherSchedulePage />} />

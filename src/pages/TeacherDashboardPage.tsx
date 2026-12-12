@@ -23,6 +23,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { formatGhanaDateTime, formatReminderLeadLabel } from '../lib/time';
+import { TeacherExamManager } from '../components/exams/TeacherExamManager';
 import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
@@ -31,7 +32,7 @@ import type {
   TeacherDashboardData,
 } from '../types/lms';
 
-type TeacherTab = 'overview' | 'schedule' | 'live' | 'ai' | 'students';
+type TeacherTab = 'overview' | 'exams' | 'schedule' | 'live' | 'ai' | 'students';
 
 interface NoteUploadFile {
   id: string;
@@ -623,6 +624,7 @@ export const TeacherDashboardPage: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Teacher Overview', icon: BookOpen },
+              { id: 'exams', label: 'Online Exams & Quizzes', icon: ClipboardCheck },
               { id: 'schedule', label: `My Schedule (${virtualClassrooms.length + routineSlots.length})`, icon: Calendar },
               { id: 'live', label: `Live Class (${liveSessions.length})`, icon: Video },
               { id: 'ai', label: 'AI Question Builder', icon: Sparkles },
@@ -641,6 +643,15 @@ export const TeacherDashboardPage: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {/* ONLINE EXAMINATIONS & QUIZZES WORKSPACE */}
+        {tab === 'exams' && (
+          <TeacherExamManager
+            assignedSubjects={assignedSubjects}
+            courses={courses}
+            isAdmin={isAdmin}
+          />
+        )}
 
         {/* SECTION 1 & 2: SCHEDULE + LIVE CLASS */}
         {(tab === 'overview' || tab === 'schedule' || tab === 'live') && (

@@ -42,6 +42,7 @@ import { getGeminiClient } from './src/server/gemini.ts';
 import { isEmailDeliveryConfigured, sendPasswordResetEmail } from './src/server/mailer.ts';
 import { registerVirtualClassroomRoutes } from './src/server/classrooms.ts';
 import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationRoutes.ts';
+import { registerOnlineExamRoutes } from './src/server/exams.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
@@ -553,6 +554,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   app.use('/api/classrooms', express.json({ limit: '10mb' }));
   app.use('/api/teacher-applications', express.json({ limit: '45mb' }));
   app.use('/api/teacher/ai-generate-questions', express.json({ limit: '24mb' }));
+  app.use('/api/exams/upload-image', express.json({ limit: '10mb' }));
+  app.use('/api/exams', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   let initialRemoteHydrationDone = false;
@@ -585,7 +588,9 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         req.path === '/courses' ||
         req.path.startsWith('/courses/') ||
         req.path === '/exam-dates' ||
-        req.path.startsWith('/exam-dates/');
+        req.path.startsWith('/exam-dates/') ||
+        req.path === '/exams' ||
+        req.path.startsWith('/exams/');
       if (isNoStoreRoute) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       }
@@ -616,6 +621,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
             req.path === '/courses' ||
             req.path.startsWith('/courses/') ||
             req.path === '/exam-dates' ||
+            req.path === '/exams' ||
+            req.path.startsWith('/exams/') ||
             req.path === '/admissions' ||
             req.path === '/admissions/mine' ||
             req.path.startsWith('/payments/') ||
@@ -2167,6 +2174,34 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   // --- Lesson Q&A Discussions ---
   app.get('/api/courses/:courseId/lessons/:lessonId/discussions', (req, res) => {
     const db = getDb();
+    const course = db.courses.find((c) => c.id === req.params.courseId);
+    if (!course) {
+      res.status(404).json({ error: 'Course not found.' });
+      return;
+    }
+    const lesson = course.modules.flatMap((m) => m.lessons).find((l) => l.id === req.params.lessonId);
+    if (!lesson) {
+      res.status(404).json({ error: 'Lesson not found.' });
+      return;
+    }
+    const session = extractBearer(req);
+    const studentTrack = getStudentTrackForSession(db, session);
+    if (studentTrack && course.level !== studentTrack) {
+      res.status(403).json({
+        error: `Track restricted: You can only view discussions in your ${studentTrack} track.`,
+      });
+      return;
+    }
+    if (!lesson.isFreePreview) {
+      if (!session) {
+        res.status(401).json({ error: 'Authentication required to view locked lesson discussions.' });
+        return;
+      }
+      if (!isVerifiedStaffSession(db, session) && !hasCourseAccess(db, session, course.id)) {
+        res.status(403).json({ error: 'Subject access required to view discussions in locked lessons.' });
+        return;
+      }
+    }
     const list = db.discussions.filter(
       (d) => d.courseId === req.params.courseId && d.lessonId === req.params.lessonId
     );
@@ -2322,8 +2357,22 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     res.json({ session });
   });
 
-  app.get('/api/live-sessions/:sessionId/messages', (req, res) => {
+  app.get('/api/live-sessions/:sessionId/messages', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = getDb();
+    const liveSession = db.liveSessions.find((s) => s.id === req.params.sessionId);
+    if (!liveSession) {
+      res.status(404).json({ error: 'Live session not found.' });
+      return;
+    }
+    if (req.authUser!.role === 'student') {
+      const studentTrack = getStudentTrackForSession(db, req.authUser!);
+      if (studentTrack && liveSession.level !== studentTrack) {
+        res.status(403).json({
+          error: `Track restricted: This live session is for ${liveSession.level}.`,
+        });
+        return;
+      }
+    }
     const messages = db.liveMessages.filter((m) => m.sessionId === req.params.sessionId);
     res.json({ messages });
   });
@@ -2569,6 +2618,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
   // --- Admissions & Service Forms ---
   app.post('/api/admissions', (req, res) => {
+    if (!checkRateLimit(`admissions:${getClientIp(req)}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many application submissions. Please wait 15 minutes and try again.' });
+      return;
+    }
     const typeRaw = sanitizeText(req.body?.type, 30);
     if (typeRaw !== 'bece' && typeRaw !== 'home-tuition' && typeRaw !== 'online-tuition') {
       res.status(400).json({ error: 'Invalid application type.' });
@@ -2582,6 +2635,17 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
 
     const session = extractBearer(req);
+    const rawEmail = sanitizeText(req.body?.contactEmail, 120).toLowerCase();
+    if (rawEmail && !isValidEmail(rawEmail)) {
+      res.status(400).json({ error: 'Please provide a valid contact email address.' });
+      return;
+    }
+    const parsedSubjectCount = Number(req.body?.subjectCount);
+    const safeSubjectCount =
+      req.body?.subjectCount !== undefined && req.body?.subjectCount !== '' && Number.isFinite(parsedSubjectCount)
+        ? Math.max(1, Math.min(15, Math.round(parsedSubjectCount)))
+        : undefined;
+
     const prefix = type === 'bece' ? 'BECE' : type === 'home-tuition' ? 'HOME' : 'ONLN';
     const referenceCode = `BHG-${prefix}-${crypto.randomInt(1000, 9999)}`;
 
@@ -2591,14 +2655,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       type,
       userId: session?.userId,
       applicantName,
-      contactEmail: sanitizeText(req.body?.contactEmail, 120).toLowerCase() || session?.email || undefined,
+      contactEmail: rawEmail || session?.email || undefined,
       contactPhone: sanitizeText(req.body?.contactPhone, 40) || undefined,
       gender: sanitizeText(req.body?.gender, 20) || undefined,
       gradeLevel: sanitizeText(req.body?.gradeLevel, 60) || undefined,
       schoolName: sanitizeText(req.body?.schoolName, 120) || undefined,
       location: sanitizeText(req.body?.location, 120) || undefined,
       teacherGenderPreference: sanitizeText(req.body?.teacherGenderPreference, 30) || undefined,
-      subjectCount: req.body?.subjectCount ? Math.max(1, Math.min(15, Number(req.body.subjectCount))) : undefined,
+      subjectCount: safeSubjectCount,
       subjects: Array.isArray(req.body?.subjects)
         ? req.body.subjects.slice(0, 15).map((s: unknown) => sanitizeText(s, 60)).filter(Boolean)
         : undefined,
@@ -4801,6 +4865,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     resolvePublicBaseUrl,
     hashRecoverySecret,
     isValidEmail,
+  });
+
+  // --- Online Examination & Quiz Management System ---
+  registerOnlineExamRoutes(app, {
+    requireAuth,
+    requireVerifiedStaff,
+    requireAdmin,
+    extractBearer,
   });
 
   app.use('/api', (_req, res) => {

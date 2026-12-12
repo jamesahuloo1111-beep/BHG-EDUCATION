@@ -198,6 +198,7 @@ export interface PublicUser {
   qualifications?: string;
   grantedCourseIds: string[];
   subjectAccess: Record<string, PaymentAccessRecord>;
+  examPermissions?: TeacherExamPermissions;
   createdAt: string;
 }
 
@@ -705,3 +706,253 @@ export interface AdminRegistrationCentreData {
   notifications: AdminNotification[];
   auditLogs: AdminAuditLog[];
 }
+
+// ============================================================================
+// Online Examination & Quiz Management System Types
+// ============================================================================
+
+export type ExamKind = 'examination' | 'quiz';
+export type OnlineExamStatus = 'draft' | 'published' | 'closed';
+export type ExamQuestionType = 'multiple_choice' | 'true_false' | 'fill_in_the_gap' | 'theory';
+
+export type ExamViolationType =
+  | 'tab_switch'
+  | 'window_blur'
+  | 'copy_attempt'
+  | 'paste_attempt'
+  | 'context_menu'
+  | 'screenshot_shortcut'
+  | 'print_attempt'
+  | 'fullscreen_exit'
+  | 'display_capture_attempt';
+
+export interface TeacherExamPermissions {
+  canCreateExams: boolean;
+  canPublishExams: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface ExamQuestionImageRef {
+  id: string;
+  originalName: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  sizeBytes: number;
+  uploadedAt: string;
+  caption?: string;
+  /** Signed media URL returned by backend for authorized viewers */
+  imageUrl?: string;
+}
+
+export interface StoredExamMediaAsset extends ExamQuestionImageRef {
+  storageFileName: string;
+  uploadedByUserId: string;
+}
+
+export interface ExamQuestion {
+  id: string;
+  type: ExamQuestionType;
+  prompt: string;
+  marks: number;
+  image?: ExamQuestionImageRef;
+  // Multiple-choice fields
+  options?: string[];
+  correctOptionIndex?: number;
+  // True / False field
+  correctBoolean?: boolean;
+  // Fill-in-the-gap fields (one or more acceptable answers)
+  acceptedAnswers?: string[];
+  caseSensitive?: boolean;
+  // Theory / grading reference fields (stripped for students during active exam)
+  modelAnswer?: string;
+  explanation?: string;
+}
+
+export interface OnlineExam {
+  id: string;
+  title: string;
+  kind: ExamKind;
+  subject: string;
+  courseId?: string;
+  level: LevelTrack;
+  description: string;
+  instructions: string;
+  teacherId: string;
+  teacherName: string;
+  status: OnlineExamStatus;
+  durationMinutes: number;
+  startsAt: string; // ISO UTC
+  closesAt: string; // ISO UTC
+  passPercentage: number; // e.g., 50
+  allowStudentReview: boolean;
+  shuffleQuestions: boolean;
+  assignedClasses: string[]; // e.g., ['JHS 1', 'JHS 2', 'JHS 3']
+  assignedStudentIds: string[]; // explicit student IDs
+  questions: ExamQuestion[];
+  totalMarks: number;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt?: string;
+  closedAt?: string;
+}
+
+export interface ExamSecurityViolation {
+  id: string;
+  type: ExamViolationType;
+  detail: string;
+  occurredAt: string;
+}
+
+export interface ExamAnswerEntry {
+  questionId: string;
+  selectedOptionIndex?: number;
+  booleanAnswer?: boolean;
+  textAnswer?: string;
+  autoMarked?: boolean;
+  awardedMarks?: number;
+  maxMarks: number;
+  isCorrect?: boolean;
+  teacherFeedback?: string;
+}
+
+export type ExamAttemptStatus = 'in_progress' | 'submitted' | 'auto_submitted' | 'graded';
+
+export interface ExamAttempt {
+  id: string;
+  examId: string;
+  studentId: string;
+  studentName: string;
+  studentCode: string;
+  studentEmail: string;
+  studentGradeLevel: string;
+  status: ExamAttemptStatus;
+  startedAt: string;
+  expiresAt: string;
+  submittedAt?: string;
+  autoSubmittedReason?: string;
+  questionOrder?: string[];
+  answers: Record<string, ExamAnswerEntry>;
+  objectiveMarksObtained: number;
+  theoryMarksObtained: number;
+  totalMarksObtained: number;
+  totalMarksPossible: number;
+  percentage: number;
+  passed: boolean;
+  awaitingTheoryGrading: boolean;
+  violations: ExamSecurityViolation[];
+  violationCount: number;
+  teacherNotifiedAt?: string;
+  lastSavedAt: string;
+  gradedBy?: string;
+  gradedAt?: string;
+}
+
+export interface TeacherExamNotification {
+  id: string;
+  teacherId: string;
+  examId: string;
+  examTitle: string;
+  attemptId: string;
+  studentName: string;
+  studentCode: string;
+  kind: 'submission' | 'security_violation';
+  message: string;
+  violationCount: number;
+  createdAt: string;
+  read: boolean;
+}
+
+export interface ExamSummaryMetrics {
+  assignedStudentsCount: number;
+  startedCount: number;
+  submittedCount: number;
+  awaitingTheoryCount: number;
+  passedCount: number;
+  failedCount: number;
+  averagePercentage: number;
+  totalViolations: number;
+}
+
+export interface ManagedExamListItem extends OnlineExam {
+  metrics: ExamSummaryMetrics;
+}
+
+export interface StudentAssignedExamItem {
+  exam: Omit<OnlineExam, 'questions'> & { questionCount: number };
+  availability: 'upcoming' | 'available' | 'in_progress' | 'submitted' | 'closed' | 'missed';
+  attempt: {
+    id: string;
+    status: ExamAttemptStatus;
+    startedAt: string;
+    expiresAt: string;
+    submittedAt?: string;
+    totalMarksObtained: number;
+    totalMarksPossible: number;
+    percentage: number;
+    passed: boolean;
+    awaitingTheoryGrading: boolean;
+    violationCount: number;
+  } | null;
+}
+
+export interface StudentExamSessionPayload {
+  exam: OnlineExam; // Sanitized: NO answer keys!
+  attempt: ExamAttempt;
+  remainingSeconds: number;
+  serverNow: string;
+  autoSubmitted?: boolean;
+}
+
+export interface ExamResultRow {
+  attemptId: string;
+  examId: string;
+  examTitle: string;
+  subject: string;
+  studentId: string;
+  studentName: string;
+  studentCode: string;
+  studentEmail: string;
+  studentGradeLevel: string;
+  status: ExamAttemptStatus;
+  objectiveMarksObtained: number;
+  theoryMarksObtained: number;
+  totalMarksObtained: number;
+  totalMarksPossible: number;
+  percentage: number;
+  passed: boolean;
+  awaitingTheoryGrading: boolean;
+  startedAt: string;
+  submittedAt?: string;
+  autoSubmittedReason?: string;
+  violationCount: number;
+  violations: ExamSecurityViolation[];
+  answers: Record<string, ExamAnswerEntry>;
+  gradedAt?: string;
+  gradedBy?: string;
+}
+
+export interface AdminExamsOverviewData {
+  summary: {
+    totalExams: number;
+    publishedExams: number;
+    draftExams: number;
+    closedExams: number;
+    activeAttempts: number;
+    submittedAttempts: number;
+    pendingTheoryGrading: number;
+    totalSecurityViolations: number;
+  };
+  exams: ManagedExamListItem[];
+  recentResults: ExamResultRow[];
+  teachers: Array<{
+    id: string;
+    name: string;
+    email: string;
+    teacherStatus?: TeacherVerificationStatus;
+    isSuspended?: boolean;
+    assignedSubjectsCount: number;
+    examsCreatedCount: number;
+    examPermissions: TeacherExamPermissions;
+  }>;
+}
+

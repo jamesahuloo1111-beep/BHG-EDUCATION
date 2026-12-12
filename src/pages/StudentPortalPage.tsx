@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Award, Bell, BookOpen, Calendar, CheckCircle2, ChevronRight, Clock, FileText, Headphones, Lock, LogOut, Printer, Video } from 'lucide-react';
 import { ExamCountdownWidget } from '../components/ExamCountdownWidget';
+import { StudentExamsSection } from '../components/exams/StudentExamsSection';
 import { TuitionPackagesPanel } from '../components/TuitionPackagesPanel';
 import { WeeklyRoutinePanel } from '../components/WeeklyRoutinePanel';
 import { useAuth } from '../context/AuthContext';
@@ -209,6 +210,9 @@ export const StudentPortalPage: React.FC = () => {
         </div>
 
         <ExamCountdownWidget trackFilter={studentTrack || undefined} />
+
+        {/* Assigned Online Examinations & Quizzes */}
+        {!isStaff && <StudentExamsSection />}
 
         {/* Upcoming Scheduled B.H.G Virtual Classrooms (Ghana Time GMT) */}
         {virtualClassrooms.length > 0 && (
@@ -592,7 +596,7 @@ export const StudentPortalPage: React.FC = () => {
           {enrollments.length === 0 ? (
             <div className="bg-white rounded-xl border border-brand-navy/10 p-10 text-center">
               <p className="text-sm text-brand-navy/70 mb-4">
-                You have not enrolled in any unlocked courses yet. Select a monthly tuition package above or explore
+                You have not enrolled in any unlocked courses yet. Select an online monthly tuition plan above or explore
                 free previews in the catalog.
               </p>
               <Link

@@ -34,9 +34,9 @@ const ROUTE_SEO_MAP: Record<string, RouteSeoMeta> = {
       'Explore Upper Primary, JHS / BECE, and SHS / WASSCE online courses curated by B.H.G Education Consult under CEO James Nii Trebi Ahuloo.',
   },
   '/packages': {
-    title: 'Monthly Tuition Packages — B.H.G Education Consult',
+    title: 'Online Monthly Tuition Plans — B.H.G Education Consult',
     description:
-      'View monthly Core and Elective tuition packages (GHS 400–700) at By His Grace (B.H.G) Education Consult, led by CEO James Nii Trebi Ahuloo.',
+      'View Online Monthly Tuition Plans (Core and Electives, GHS 400–700) at By His Grace (B.H.G) Education Consult, led by CEO James Nii Trebi Ahuloo.',
   },
   '/become-a-teacher': {
     title: 'Become a Teacher on BHG — B.H.G Education Consult',
@@ -68,6 +68,30 @@ const ROUTE_SEO_MAP: Record<string, RouteSeoMeta> = {
     description:
       'Apply for structured live online tuition and interactive courses at B.H.G Education Consult.',
   },
+  '/portal': {
+    title: 'Student Learning Portal — B.H.G Education Consult',
+    description:
+      'Access your enrolled B.H.G subjects, online examinations, live classes, study routine, and certificates.',
+  },
+  '/teacher': {
+    title: 'Teacher Studio — B.H.G Education Consult',
+    description:
+      'Manage B.H.G classes, online examinations, lesson materials, and student grading from the Teacher Studio.',
+  },
+  '/teacher/schedule': {
+    title: 'Teacher Schedule & Virtual Classrooms — B.H.G Education Consult',
+    description:
+      'Schedule and host live B.H.G Virtual Classrooms and manage class reminders.',
+  },
+  '/login': {
+    title: 'Sign In — B.H.G Education Consult',
+    description:
+      'Sign in to your B.H.G Education Consult Student Portal, Teacher Studio, or Administration Console.',
+  },
+  '/admin': {
+    title: 'Administration Console — B.H.G Education Consult',
+    description: 'B.H.G Education Consult Administration Console.',
+  },
 };
 
 function upsertMetaTag(attr: 'name' | 'property', key: string, content: string): void {
@@ -97,10 +121,18 @@ export const SeoManager: React.FC = () => {
     const origin = window.location.origin;
     const canonicalUrl = `${origin}${pathname}`;
     const logoUrl = `${origin}/assets/aistudio/Screenshot_20260915_050752_WhatsAppBusiness_e753a2e1.jpg`;
-    const meta = ROUTE_SEO_MAP[pathname] || DEFAULT_SEO;
+    const isPrivateWorkspace =
+      pathname === '/admin' || pathname.startsWith('/exams/') || pathname.startsWith('/learn/');
+    const meta: RouteSeoMeta = pathname.startsWith('/exams/')
+      ? {
+          title: 'Online Examination — B.H.G Education Consult',
+          description: 'B.H.G Education Consult timed online examination session.',
+        }
+      : ROUTE_SEO_MAP[pathname] || DEFAULT_SEO;
 
     document.title = meta.title;
     upsertMetaTag('name', 'description', meta.description);
+    upsertMetaTag('name', 'robots', isPrivateWorkspace ? 'noindex, nofollow' : 'index, follow');
     upsertMetaTag('property', 'og:type', meta.ogType || 'website');
     upsertMetaTag('property', 'og:title', meta.title);
     upsertMetaTag('property', 'og:description', meta.description);

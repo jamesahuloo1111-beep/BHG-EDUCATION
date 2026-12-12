@@ -123,11 +123,16 @@ export const CoursePlayerPage: React.FC = () => {
     setNoteDraft(savedLessonNote);
     setAssignmentText(existingLessonAssignmentText);
 
+    if (activeLesson.isLocked) {
+      setDiscussions([]);
+      return;
+    }
+
     api
       .getDiscussions(courseId, activeLesson.id)
       .then((res) => setDiscussions(res.discussions))
       .catch(() => setDiscussions([]));
-  }, [courseId, activeLesson?.id]);
+  }, [courseId, activeLesson?.id, activeLesson?.isLocked, user?.id]);
 
   useEffect(() => {
     if (savedLessonNote) {
@@ -503,18 +508,18 @@ export const CoursePlayerPage: React.FC = () => {
                   <div className="w-12 h-12 rounded-full bg-white border border-brand-gold/40 flex items-center justify-center mx-auto">
                     <Lock className="w-5 h-5 text-brand-gold" />
                   </div>
-                  <h2 className="font-serif text-2xl font-bold text-brand-navy">Monthly Tuition Package Required</h2>
+                  <h2 className="font-serif text-2xl font-bold text-brand-navy">Online Monthly Tuition Plan Required</h2>
                   <p className="text-sm text-brand-navy/75 max-w-lg mx-auto leading-relaxed">
                     {user.subjectAccess?.[course.id]?.status === 'pending'
-                      ? `Your package payment reference (${user.subjectAccess[course.id].paymentReference}) is awaiting confirmation from B.H.G Administration. Full lessons, slides, quizzes, and assignments will unlock automatically once approved.`
-                      : `${course.subject} unlocks through a Monthly Tuition Package (Core Only or Core + Electives). Choose a package to send a payment prompt and unlock your ${course.level} subjects.`}
+                      ? `Your tuition plan payment reference (${user.subjectAccess[course.id].paymentReference}) is awaiting confirmation from B.H.G Administration. Full lessons, slides, quizzes, and assignments will unlock automatically once approved.`
+                      : `${course.subject} unlocks through an Online Monthly Tuition Plan (Core Only or Core + Electives). Choose a plan to send a payment prompt and unlock your ${course.level} subjects.`}
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                     <Link
                       to={`/packages?courseId=${encodeURIComponent(course.id)}`}
                       className="bg-brand-navy hover:bg-brand-gold text-white px-5 py-2.5 rounded-lg text-xs font-semibold transition-colors"
                     >
-                      Choose Monthly Tuition Package
+                      Choose Online Monthly Tuition Plan
                     </Link>
                     <Link
                       to="/portal"

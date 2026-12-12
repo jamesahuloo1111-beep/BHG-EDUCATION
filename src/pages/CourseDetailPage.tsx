@@ -267,10 +267,10 @@ export const CourseDetailPage: React.FC = () => {
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wider text-brand-gold">
-                      Monthly Tuition Package
+                      Online Monthly Tuition Plan
                     </p>
                     <h3 className="font-serif text-xl font-bold text-brand-navy mt-1">
-                      {isPending ? 'Package Payment Pending Review' : 'Included in Monthly Package'}
+                      {isPending ? 'Tuition Plan Payment Pending Review' : 'Included in Online Monthly Tuition Plan'}
                     </h3>
                   </div>
                   <CreditCard className="w-5 h-5 text-brand-gold shrink-0 mt-1" />
@@ -278,12 +278,12 @@ export const CourseDetailPage: React.FC = () => {
 
                 {isPending ? (
                   <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
-                    <p className="font-semibold">Your package payment prompt is awaiting Administration approval.</p>
+                    <p className="font-semibold">Your tuition plan payment prompt is awaiting Administration approval.</p>
                     <p className="font-mono tabular-nums">
                       Reference: {accessRecord?.paymentReference}
                       {accessRecord?.amountGhs ? ` · GHS ${accessRecord.amountGhs}/mo` : ''}
                     </p>
-                    <p>This subject will unlock automatically once your package payment is confirmed.</p>
+                    <p>This subject will unlock automatically once your payment is confirmed.</p>
                   </div>
                 ) : accessRecord?.status === 'revoked' ? (
                   <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
@@ -293,7 +293,7 @@ export const CourseDetailPage: React.FC = () => {
                 ) : (
                   <p className="text-xs text-brand-navy/75 leading-relaxed">
                     <strong>{course.subject}</strong> is not sold separately. All student payments come through our
-                    Monthly Tuition Packages — choose <strong>Core Subjects Only (GHS 400/mo)</strong> or{' '}
+                    Online Monthly Tuition Plans — choose <strong>Core Subjects Only (GHS 400/mo)</strong> or{' '}
                     <strong>Core + 1 to 5 Electives (GHS 500–700/mo)</strong> to unlock your {course.level} subjects.
                   </p>
                 )}
@@ -303,7 +303,7 @@ export const CourseDetailPage: React.FC = () => {
                     to={`/packages?courseId=${encodeURIComponent(course.id)}`}
                     className="block text-center w-full bg-brand-navy hover:bg-brand-gold text-white py-3 rounded-lg text-xs font-semibold transition-colors"
                   >
-                    {isPending ? 'View Monthly Tuition Packages' : 'Choose Monthly Package & Pay'}
+                    {isPending ? 'View Online Monthly Tuition Plans' : 'Choose Online Plan & Pay'}
                   </Link>
                   <Link
                     to="/portal"

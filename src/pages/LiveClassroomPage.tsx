@@ -203,12 +203,15 @@ export const LiveClassroomPage: React.FC = () => {
 
   // Legacy whiteboard messages fallback when no virtual classroom is active
   useEffect(() => {
-    if (activeClassroom || !activeSessionId) return;
+    if (!user || activeClassroom || !activeSessionId) {
+      setLegacyMessages([]);
+      return;
+    }
     api
       .getLiveMessages(activeSessionId)
       .then((res) => setLegacyMessages(res.messages))
       .catch(() => setLegacyMessages([]));
-  }, [activeClassroom, activeSessionId]);
+  }, [user, activeClassroom, activeSessionId]);
 
   // Initialize whiteboard canvas
   useEffect(() => {

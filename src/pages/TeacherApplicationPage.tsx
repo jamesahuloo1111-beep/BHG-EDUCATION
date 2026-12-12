@@ -1629,7 +1629,6 @@ export const TeacherApplicationPage: React.FC = () => {
                 <ol className="list-decimal list-inside space-y-1.5 text-sm text-brand-navy/85">
                   <li>State your full name</li>
                   <li>Tell us about your educational background</li>
-                  <li>Mention your teaching experience, if any</li>
                   <li>Identify the subjects and classes you are capable of teaching</li>
                   <li>Explain why you would like to become a teacher on BHG</li>
                   <li>Briefly explain what makes you a good teacher</li>

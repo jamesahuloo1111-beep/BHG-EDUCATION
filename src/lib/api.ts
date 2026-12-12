@@ -1,4 +1,5 @@
 import type {
+  AdminExamsOverviewData,
   AdminNotification,
   AdminRegistrationCentreData,
   AdmissionRequest,
@@ -15,7 +16,15 @@ import type {
   Course,
   CourseCategory,
   Enrollment,
+  ExamAttempt,
   ExamDate,
+  ExamKind,
+  ExamQuestion,
+  ExamQuestionImageRef,
+  ExamResultRow,
+  ExamSecurityViolation,
+  ExamSummaryMetrics,
+  ExamViolationType,
   IncomingCallSummary,
   Lesson,
   LessonDiscussion,
@@ -23,7 +32,10 @@ import type {
   LevelTrack,
   LiveChatMessage,
   LiveSession,
+  ManagedExamListItem,
   MeetingDirectoryEntry,
+  OnlineExam,
+  OnlineExamStatus,
   PaymentMethod,
   PaymentTransaction,
   PublicPasswordResetRequest,
@@ -35,10 +47,14 @@ import type {
   RoutineSlot,
   ShsProgramme,
   StudentAdmissionStatus,
+  StudentAssignedExamItem,
+  StudentExamSessionPayload,
   SubmittedDocumentEntry,
   TeacherApplication,
   TeacherAssignedSubject,
   TeacherDashboardData,
+  TeacherExamNotification,
+  TeacherExamPermissions,
   TeacherMediaAssetRef,
   VirtualClassroom,
 } from '../types/lms';
@@ -1237,5 +1253,215 @@ export const api = {
         body: JSON.stringify({ response }),
       }
     ),
+
+  // ============================================================================
+  // Online Examination & Quiz Management System APIs
+  // ============================================================================
+
+  getManagedExams: () =>
+    apiFetch<{
+      exams: ManagedExamListItem[];
+      permissions: TeacherExamPermissions;
+      studentRoster: Array<{
+        id: string;
+        name: string;
+        studentCode: string;
+        email: string;
+        gradeLevel: string;
+        grantedCourseIds: string[];
+      }>;
+      availableClasses: string[];
+      notifications: TeacherExamNotification[];
+      unreadNotificationCount: number;
+      serverNow: string;
+    }>('/api/exams/manage', { cache: 'no-store' }),
+
+  uploadExamQuestionImage: (body: { originalName: string; mimeType: string; base64Data: string }) =>
+    apiFetch<{ image: ExamQuestionImageRef }>('/api/exams/upload-image', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  createOnlineExam: (body: {
+    title: string;
+    kind: ExamKind;
+    subject: string;
+    courseId?: string;
+    level: LevelTrack;
+    description: string;
+    instructions: string;
+    status: OnlineExamStatus;
+    durationMinutes: number;
+    startsAt: string;
+    closesAt: string;
+    passPercentage: number;
+    allowStudentReview: boolean;
+    shuffleQuestions: boolean;
+    assignedClasses: string[];
+    assignedStudentIds: string[];
+    questions: ExamQuestion[];
+  }) =>
+    apiFetch<{ exam: ManagedExamListItem }>('/api/exams', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateOnlineExam: (
+    examId: string,
+    body: Partial<{
+      title: string;
+      kind: ExamKind;
+      subject: string;
+      courseId: string;
+      level: LevelTrack;
+      description: string;
+      instructions: string;
+      status: OnlineExamStatus;
+      durationMinutes: number;
+      startsAt: string;
+      closesAt: string;
+      passPercentage: number;
+      allowStudentReview: boolean;
+      shuffleQuestions: boolean;
+      assignedClasses: string[];
+      assignedStudentIds: string[];
+      questions: ExamQuestion[];
+    }>
+  ) =>
+    apiFetch<{ exam: ManagedExamListItem }>(`/api/exams/${encodeURIComponent(examId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deleteOnlineExam: (examId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/exams/${encodeURIComponent(examId)}`, {
+      method: 'DELETE',
+    }),
+
+  getExamResults: (examId: string) =>
+    apiFetch<{
+      exam: OnlineExam;
+      metrics: ExamSummaryMetrics;
+      results: ExamResultRow[];
+      assignedStudents: Array<{
+        id: string;
+        name: string;
+        studentCode: string;
+        email: string;
+        gradeLevel: string;
+        hasAttempted: boolean;
+      }>;
+    }>(`/api/exams/${encodeURIComponent(examId)}/results`, { cache: 'no-store' }),
+
+  gradeExamAttempt: (
+    examId: string,
+    attemptId: string,
+    grades: Record<string, { awardedMarks?: number; teacherFeedback?: string }>
+  ) =>
+    apiFetch<{ result: ExamResultRow; metrics: ExamSummaryMetrics }>(
+      `/api/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/grade`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ grades }),
+      }
+    ),
+
+  markExamNotificationsRead: (notificationId?: string) =>
+    apiFetch<{ ok: boolean }>('/api/exams/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(notificationId ? { notificationId } : {}),
+    }),
+
+  getStudentAssignedExams: () =>
+    apiFetch<{ exams: StudentAssignedExamItem[]; serverNow: string }>('/api/exams/student', {
+      cache: 'no-store',
+    }),
+
+  getStudentExamInfo: (examId: string) =>
+    apiFetch<{
+      exam: Omit<OnlineExam, 'questions'> & { questionCount: number };
+      attempt: ExamAttempt | null;
+      remainingSeconds: number;
+      serverNow: string;
+    }>(`/api/exams/${encodeURIComponent(examId)}/student-info`, { cache: 'no-store' }),
+
+  startStudentExam: (examId: string) =>
+    apiFetch<StudentExamSessionPayload>(`/api/exams/${encodeURIComponent(examId)}/start`, {
+      method: 'POST',
+    }),
+
+  autosaveExamAnswers: (
+    examId: string,
+    attemptId: string,
+    answers: Record<
+      string,
+      { selectedOptionIndex?: number; booleanAnswer?: boolean; textAnswer?: string }
+    >
+  ) =>
+    apiFetch<{
+      autoSubmitted: boolean;
+      attempt?: ExamAttempt;
+      lastSavedAt?: string;
+      remainingSeconds: number;
+      serverNow: string;
+    }>(`/api/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/save`, {
+      method: 'PUT',
+      body: JSON.stringify({ answers }),
+    }),
+
+  recordExamViolation: (
+    examId: string,
+    attemptId: string,
+    body: { type: ExamViolationType; detail: string }
+  ) =>
+    apiFetch<{ violation: ExamSecurityViolation; violationCount: number }>(
+      `/api/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/violation`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  submitStudentExam: (
+    examId: string,
+    attemptId: string,
+    body: {
+      answers: Record<
+        string,
+        { selectedOptionIndex?: number; booleanAnswer?: boolean; textAnswer?: string }
+      >;
+      autoSubmitted?: boolean;
+      reason?: string;
+    }
+  ) =>
+    apiFetch<{ attempt: ExamAttempt; allowStudentReview: boolean }>(
+      `/api/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  getExamAttemptReview: (examId: string, attemptId: string) =>
+    apiFetch<{ exam: OnlineExam; attempt: ExamAttempt }>(
+      `/api/exams/${encodeURIComponent(examId)}/attempts/${encodeURIComponent(attemptId)}/review`,
+      { cache: 'no-store' }
+    ),
+
+  getAdminExamsOverview: () =>
+    apiFetch<AdminExamsOverviewData>('/api/admin/exams/overview', { cache: 'no-store' }),
+
+  updateTeacherExamPermissions: (
+    teacherId: string,
+    body: { canCreateExams: boolean; canPublishExams: boolean }
+  ) =>
+    apiFetch<{ teacherId: string; examPermissions: TeacherExamPermissions }>(
+      `/api/admin/exams/teachers/${encodeURIComponent(teacherId)}/permissions`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
 };
+
 

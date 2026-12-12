@@ -12,16 +12,20 @@ import type {
   ClassroomMaterial,
   Course,
   Enrollment,
+  ExamAttempt,
   ExamDate,
   LessonDiscussion,
   LessonReminder,
   LiveChatMessage,
   LiveSession,
+  OnlineExam,
   PaymentTransaction,
   PublicUser,
   RoutineSlot,
+  StoredExamMediaAsset,
   TeacherApplication,
   TeacherDocumentRef,
+  TeacherExamNotification,
   TeacherMediaAssetRef,
   UserRole,
   VirtualClassroom,
@@ -134,6 +138,10 @@ export interface LmsDatabase {
   adminNotifications: AdminNotification[];
   adminAuditLogs: AdminAuditLog[];
   adminConfig: AdminConfig;
+  onlineExams: OnlineExam[];
+  examAttempts: ExamAttempt[];
+  examNotifications: TeacherExamNotification[];
+  examMediaAssets: StoredExamMediaAsset[];
 }
 
 const BUNDLED_DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -295,6 +303,10 @@ function createInitialDb(): LmsDatabase {
     adminNotifications: [],
     adminAuditLogs: [],
     adminConfig: {},
+    onlineExams: [],
+    examAttempts: [],
+    examNotifications: [],
+    examMediaAssets: [],
   };
 }
 
@@ -355,6 +367,10 @@ function isValidPartialDbObject(candidate: unknown): candidate is Partial<LmsDat
     'passwordResets',
     'adminNotifications',
     'adminAuditLogs',
+    'onlineExams',
+    'examAttempts',
+    'examNotifications',
+    'examMediaAssets',
   ];
   for (const key of arrayKeys) {
     if (key in obj && obj[key] !== undefined && !Array.isArray(obj[key])) {
@@ -372,7 +388,9 @@ function countCriticalRecords(db: LmsDatabase): number {
     db.enrollments.length +
     db.assignments.length +
     db.virtualClassrooms.length +
-    db.teacherApplications.length
+    db.teacherApplications.length +
+    db.onlineExams.length +
+    db.examAttempts.length
   );
 }
 
@@ -626,6 +644,10 @@ function normalizeParsedDb(
     adminNotifications: Array.isArray(parsed.adminNotifications) ? parsed.adminNotifications : [],
     adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
     adminConfig: parsed.adminConfig && typeof parsed.adminConfig === 'object' ? parsed.adminConfig : {},
+    onlineExams: Array.isArray(parsed.onlineExams) ? parsed.onlineExams : [],
+    examAttempts: Array.isArray(parsed.examAttempts) ? parsed.examAttempts : [],
+    examNotifications: Array.isArray(parsed.examNotifications) ? parsed.examNotifications : [],
+    examMediaAssets: Array.isArray(parsed.examMediaAssets) ? parsed.examMediaAssets : [],
   };
 }
 
@@ -1225,6 +1247,15 @@ export function toPublicUser(user: StoredUser): PublicUser {
     qualifications: user.qualifications,
     grantedCourseIds: Array.isArray(user.grantedCourseIds) ? user.grantedCourseIds : [],
     subjectAccess: user.subjectAccess && typeof user.subjectAccess === 'object' ? user.subjectAccess : {},
+    examPermissions:
+      user.role === 'instructor'
+        ? {
+            canCreateExams: user.examPermissions?.canCreateExams ?? true,
+            canPublishExams: user.examPermissions?.canPublishExams ?? true,
+            updatedAt: user.examPermissions?.updatedAt,
+            updatedBy: user.examPermissions?.updatedBy,
+          }
+        : user.examPermissions,
     createdAt: user.createdAt,
   };
 }

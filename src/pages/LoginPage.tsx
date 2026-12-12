@@ -803,7 +803,7 @@ export const LoginPage: React.FC = () => {
                   <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/75 leading-relaxed">
                     {studentMode === 'register'
                       ? `Your portal opens strictly for your selected track (${resolveUserTrack(studentGrade)}), showing only Core & Elective subjects for that level.`
-                      : 'Courses unlock once B.H.G Administration confirms your monthly tuition package payment. Students access only subjects within their registered track.'}
+                      : 'Courses unlock once B.H.G Administration confirms your online monthly tuition plan payment. Students access only subjects within their registered track.'}
                   </div>
 
                   <button

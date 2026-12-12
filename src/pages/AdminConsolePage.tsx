@@ -73,6 +73,7 @@ import { AdminSecurityModal } from '../components/admin/AdminSecurityModal';
 import { RegistrationCentrePanel } from '../components/admin/RegistrationCentrePanel';
 import { StudentProfileDrawer } from '../components/admin/StudentProfileDrawer';
 import { TeacherApplicationReviewCard } from '../components/admin/TeacherApplicationReviewCard';
+import { AdminExamsPanel } from '../components/admin/AdminExamsPanel';
 import {
   TEACHER_APPLICATION_STATUSES,
   resolveTeacherApplicationStatus,
@@ -114,6 +115,7 @@ type ConsoleTab =
   | 'directory'
   | 'teacher_apps'
   | 'classrooms'
+  | 'online_exams'
   | 'courses'
   | 'live'
   | 'routine'
@@ -135,6 +137,7 @@ export const AdminConsolePage: React.FC = () => {
           'directory',
           'teacher_apps',
           'classrooms',
+          'online_exams',
           'courses',
           'live',
           'routine',
@@ -462,6 +465,7 @@ export const AdminConsolePage: React.FC = () => {
               'directory',
               'teacher_apps',
               'classrooms',
+              'online_exams',
               'courses',
               'live',
               'routine',
@@ -1707,6 +1711,7 @@ export const AdminConsolePage: React.FC = () => {
                   ]
                 : []),
               ...(isAdmin ? [{ id: 'classrooms', label: 'Virtual Classrooms & Monitor', icon: Video } as const] : []),
+              ...(isAdmin ? [{ id: 'online_exams', label: 'Online Exams & Quizzes', icon: ClipboardCheck } as const] : []),
               { id: 'courses', label: 'Courses & Lessons', icon: BookOpen },
               { id: 'live', label: 'Live Classes', icon: Video },
               { id: 'routine', label: 'Weekly LMS Routine', icon: Calendar },
@@ -3616,6 +3621,7 @@ export const AdminConsolePage: React.FC = () => {
             </div>
           </div>
         )}
+        {tab === 'online_exams' && isAdmin && <AdminExamsPanel courses={courses} />}
         {tab === 'exams' && (
           <div className="grid lg:grid-cols-12 gap-8">
             <form
