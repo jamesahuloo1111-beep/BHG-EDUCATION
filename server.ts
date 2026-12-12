@@ -221,10 +221,19 @@ function extractRawSession(req: Request): SessionPayload | null {
 function extractBearer(req: Request): SessionPayload | null {
   const session = extractRawSession(req);
   if (!session) return null;
+  const db = getDb();
   if (session.role === 'admin' || session.userId === 'admin-root') {
-    if (!isAuthorizedAdminSession(getDb(), session)) {
+    if (!isAuthorizedAdminSession(db, session)) {
       return null;
     }
+    return session;
+  }
+  const user = db.users.find((u) => u.id === session.userId);
+  if (!user || user.role === 'admin') {
+    return null;
+  }
+  if (user.role === 'student' && user.isSuspended) {
+    return null;
   }
   return session;
 }
@@ -235,10 +244,29 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
   }
-  if ((raw.role === 'admin' || raw.userId === 'admin-root') && !isAuthorizedAdminSession(getDb(), raw)) {
+  const db = getDb();
+  if (raw.role === 'admin' || raw.userId === 'admin-root') {
+    if (!isAuthorizedAdminSession(db, raw)) {
+      clearSessionCookie(req, res);
+      res.status(401).json({
+        error: 'Your administrator session is no longer valid because administrator credentials changed. Please sign in again.',
+      });
+      return;
+    }
+    req.authUser = raw;
+    next();
+    return;
+  }
+  const user = db.users.find((u) => u.id === raw.userId);
+  if (!user || user.role === 'admin') {
     clearSessionCookie(req, res);
-    res.status(401).json({
-      error: 'Your administrator session is no longer valid because administrator credentials changed. Please sign in again.',
+    res.status(401).json({ error: 'Your account session is no longer valid. Please sign in again.' });
+    return;
+  }
+  if (user.role === 'student' && user.isSuspended) {
+    clearSessionCookie(req, res);
+    res.status(403).json({
+      error: user.suspensionReason || 'Your student account is currently suspended. Please contact B.H.G Administration.',
     });
     return;
   }
@@ -819,6 +847,13 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     if (!user || user.role === 'admin') {
       clearSessionCookie(req, res);
       res.status(401).json({ error: 'Session user not found' });
+      return;
+    }
+    if (user.role === 'student' && user.isSuspended) {
+      clearSessionCookie(req, res);
+      res.status(403).json({
+        error: user.suspensionReason || 'Your student account is currently suspended. Please contact B.H.G Administration.',
+      });
       return;
     }
     const pub = enrichPublicUser(user, db.courses);

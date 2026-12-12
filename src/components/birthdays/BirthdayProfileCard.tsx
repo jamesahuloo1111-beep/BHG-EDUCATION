@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Cake, CheckCircle2, Eye, EyeOff, Lock, Save } from 'lucide-react';
 import { api } from '../../lib/api';
+import { getTodayGhanaDate } from '../../lib/time';
 import { useAuth } from '../../context/AuthContext';
 
 interface BirthdayProfileCardProps {
@@ -48,7 +49,7 @@ export const BirthdayProfileCard: React.FC<BirthdayProfileCardProps> = ({ onUpda
     }
   };
 
-  const maxDateIso = new Date().toISOString().slice(0, 10);
+  const maxDateIso = getTodayGhanaDate();
 
   return (
     <section className="bg-white rounded-2xl border border-brand-navy/10 p-5 sm:p-6 space-y-4">

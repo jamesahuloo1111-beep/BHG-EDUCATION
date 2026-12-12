@@ -245,7 +245,8 @@ function isEligibleBirthdayProfile(user: StoredUser): boolean {
     return user.admissionStatus !== 'suspended';
   }
   if (user.role === 'instructor') {
-    return user.teacherStatus !== 'Rejected';
+    // Only verified B.H.G teachers appear publicly (blocks unvetted applicants from hijacking the homepage banner)
+    return user.teacherStatus === 'Verified';
   }
   return false;
 }
@@ -411,6 +412,13 @@ const wishRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkWishRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
+  if (wishRateBuckets.size > 1000) {
+    for (const [k, bucket] of wishRateBuckets.entries()) {
+      if (bucket.resetAt <= now) {
+        wishRateBuckets.delete(k);
+      }
+    }
+  }
   const entry = wishRateBuckets.get(key);
   if (!entry || entry.resetAt <= now) {
     wishRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -586,6 +594,20 @@ export function registerBirthdayRoutes(
       return;
     }
 
+    if (req.authUser!.role !== 'admin') {
+      const senderAccount = db.users.find((u) => u.id === req.authUser!.userId);
+      if (!senderAccount || senderAccount.isSuspended) {
+        res.status(403).json({ error: 'Only active B.H.G accounts can post community birthday wishes.' });
+        return;
+      }
+      if (senderAccount.role === 'instructor' && senderAccount.teacherStatus !== 'Verified') {
+        res.status(403).json({
+          error: 'Teacher accounts must be verified by B.H.G Administration before posting community birthday wishes.',
+        });
+        return;
+      }
+    }
+
     const senderKey = `wish:${req.authUser!.userId}:${getClientIp(req)}`;
     if (!checkWishRateLimit(senderKey, 10, 15 * 60 * 1000)) {
       res.status(429).json({
@@ -717,9 +739,12 @@ export function registerBirthdayRoutes(
       previewSettings
     );
 
-    const communityUsers = db.users.filter(
-      (u) => (u.role === 'student' || u.role === 'instructor') && !u.isSuspended
-    );
+    const communityUsers = db.users.filter((u) => {
+      if (u.isSuspended) return false;
+      if (u.role === 'student') return u.admissionStatus !== 'suspended';
+      if (u.role === 'instructor') return u.teacherStatus === 'Verified';
+      return false;
+    });
     const profilesWithBirthday = communityUsers.filter((u) => Boolean(u.dateOfBirth));
     const optedInProfiles = profilesWithBirthday.filter((u) => u.birthdayVisibility !== false);
     const optedOutProfiles = profilesWithBirthday.filter((u) => u.birthdayVisibility === false);

@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, registerUnauthorizedHandler, setAuthToken } from '../lib/api';
+import { api, ApiRequestError, registerUnauthorizedHandler, setAuthToken } from '../lib/api';
 import type { Enrollment, PublicUser, ShsProgramme, TeacherAssignedSubject } from '../types/lms';
 
 interface AuthContextValue {
@@ -82,7 +82,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSessionExpiredNotice('');
       await refreshEnrollments();
       return res.user;
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiRequestError && (err.status === 401 || err.status === 403)) {
+        const hadUser = Boolean(userRef.current);
+        setAuthToken(null);
+        setUser(null);
+        setEnrollments([]);
+        if (err.status === 403) {
+          setSessionExpiredNotice(err.message);
+        } else if (hadUser) {
+          setSessionExpiredNotice('Your session has expired. Please sign in again to continue.');
+        }
+      }
       return null;
     }
   }, [refreshEnrollments]);

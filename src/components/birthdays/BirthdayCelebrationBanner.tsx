@@ -357,6 +357,14 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
     }
   };
 
+  const selectCelebrantIndex = (nextIndex: number) => {
+    setActiveIndex(nextIndex);
+    setComposerOpen(false);
+    setWishMessage('');
+    setWishError('');
+    setWishNotice('');
+  };
+
   const showPhoto = Boolean(activeCelebrant.avatarUrl && !brokenAvatarIds[activeCelebrant.userId]);
   const firstNameUpper = activeCelebrant.firstName.toUpperCase();
 
@@ -392,7 +400,7 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
                 <button
                   type="button"
                   onClick={() =>
-                    setActiveIndex((prev) => (prev - 1 + celebrants.length) % celebrants.length)
+                    selectCelebrantIndex((activeIndex - 1 + celebrants.length) % celebrants.length)
                   }
                   className={`min-h-9 min-w-9 inline-flex items-center justify-center rounded-lg transition-colors ${theme.secondaryBtn}`}
                   aria-label="Previous birthday celebrant"
@@ -401,7 +409,7 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveIndex((prev) => (prev + 1) % celebrants.length)}
+                  onClick={() => selectCelebrantIndex((activeIndex + 1) % celebrants.length)}
                   className={`min-h-9 min-w-9 inline-flex items-center justify-center rounded-lg transition-colors ${theme.secondaryBtn}`}
                   aria-label="Next birthday celebrant"
                 >
@@ -525,12 +533,7 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
                 <button
                   key={c.userId}
                   type="button"
-                  onClick={() => {
-                    setActiveIndex(idx);
-                    setComposerOpen(false);
-                    setWishError('');
-                    setWishNotice('');
-                  }}
+                  onClick={() => selectCelebrantIndex(idx)}
                   className={`min-h-9 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                     selected ? theme.primaryBtn : theme.secondaryBtn
                   }`}
