@@ -55,8 +55,8 @@ export const ExamResultsPanel: React.FC<ExamResultsPanelProps> = ({ examId, onBa
       const res = await api.getExamResults(examId);
       setExam(res.exam);
       setMetrics(res.metrics);
-      setResults(res.results);
-      setAssignedStudents(res.assignedStudents);
+      setResults(Array.isArray(res?.results) ? res.results : []);
+      setAssignedStudents(Array.isArray(res?.assignedStudents) ? res.assignedStudents : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load examination results.');
     } finally {

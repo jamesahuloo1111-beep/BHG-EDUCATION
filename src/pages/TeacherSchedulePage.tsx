@@ -45,6 +45,7 @@ import type {
   VirtualClassroom,
 } from '../types/lms';
 import { TeacherMorningClassPromptSection } from '../components/teacher/TeacherMorningClassPromptSection';
+import { SectionErrorBoundary } from '../components/ErrorBoundary';
 
 export const TeacherSchedulePage: React.FC = () => {
   const { user, authLoading, sessionExpiredNotice, logout, refreshMe } = useAuth();
@@ -232,7 +233,7 @@ export const TeacherSchedulePage: React.FC = () => {
   const handleSelectSubject = (subj: TeacherAssignedSubject) => {
     setSelectedSubject(subj);
     setEditingClassroomId(null);
-    setClassName(LEVEL_META[subj.level].classes[0]);
+    setClassName(LEVEL_META[subj.level]?.classes?.[0] || '');
     setTopic(`${subj.subjectName} — Live Class`);
     setDate(getTodayGhanaDate());
     setTime('16:30');
@@ -246,7 +247,7 @@ export const TeacherSchedulePage: React.FC = () => {
   const handleStartEditClassroom = (cls: VirtualClassroom) => {
     const matchingSubject =
       teacherSubjects.find(
-        (s) => s.level === cls.level && s.subjectName.toLowerCase() === cls.subjectName.toLowerCase()
+        (s) => s.level === cls.level && (s.subjectName || '').toLowerCase() === (cls.subjectName || '').toLowerCase()
       ) || {
         subjectName: cls.subjectName,
         level: cls.level,
@@ -257,7 +258,7 @@ export const TeacherSchedulePage: React.FC = () => {
       };
     setSelectedSubject(matchingSubject);
     setEditingClassroomId(cls.id);
-    setClassName(cls.className || LEVEL_META[cls.level].classes[0]);
+    setClassName(cls.className || LEVEL_META[cls.level]?.classes?.[0] || '');
     setTopic(cls.topic);
     setDate(cls.date);
     setTime(cls.time);
@@ -544,7 +545,9 @@ export const TeacherSchedulePage: React.FC = () => {
         </div>
 
         {/* Morning Class Prompt & 12-Hour WhatsApp Alerts */}
-        <TeacherMorningClassPromptSection teacherName={user.name} compact />
+        <SectionErrorBoundary sectionName="Morning Class Prompts & WhatsApp Alerts">
+          <TeacherMorningClassPromptSection teacherName={user.name} compact isAdmin={isAdmin} />
+        </SectionErrorBoundary>
 
         {/* Summary KPI Bar */}
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">

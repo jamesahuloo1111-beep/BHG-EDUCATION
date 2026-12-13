@@ -974,6 +974,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         fullName: name,
         email,
         phone: studentPhone || 'Not provided yet',
+        dateOfBirth: parsedDob.value,
         location: sanitizeText(req.body?.location, 120) || 'Ghana',
         schoolOrInstitution: sanitizeText(req.body?.schoolOrInstitution, 140) || 'Not specified yet',
         educationalLevels: levels.length > 0 ? levels : ['JHS / BECE'],
@@ -4968,17 +4969,86 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     isServerlessEnvironment: effectiveServerless,
   });
 
-  app.use('/api', (_req, res) => {
-    res.status(404).json({ error: 'API endpoint not found.' });
+  // --- Structured Privacy-Safe Diagnostic Error Reporting ---
+  interface DiagnosticLogEntry {
+    errorId: string;
+    timestamp: string;
+    origin: 'frontend' | 'backend' | 'database' | 'network' | 'chunk_load';
+    route: string;
+    component: string;
+    operation: string;
+    endpoint: string;
+    statusCode?: number;
+    message: string;
+    viewport?: string;
+  }
+  const diagnosticLogBuffer: DiagnosticLogEntry[] = [];
+  const MAX_DIAGNOSTIC_LOGS = 120;
+  const diagnosticRateByIp = new Map<string, { count: number; resetAt: number }>();
+
+  const sanitizeServerDiagnosticText = (val: unknown, maxLen = 280): string => {
+    const str = typeof val === 'string' ? val : val instanceof Error ? val.message : String(val ?? '');
+    const scrubbed = str
+      .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_TOKEN]')
+      .replace(/(password|passcode|secret|token|authorization|cookie)\s*[:=]\s*[^\s,;}"']+/gi, '$1=[REDACTED]')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return scrubbed.length <= maxLen ? scrubbed : `${scrubbed.slice(0, maxLen - 3)}...`;
+  };
+
+  const pushDiagnosticLog = (entry: DiagnosticLogEntry) => {
+    diagnosticLogBuffer.unshift(entry);
+    if (diagnosticLogBuffer.length > MAX_DIAGNOSTIC_LOGS) {
+      diagnosticLogBuffer.length = MAX_DIAGNOSTIC_LOGS;
+    }
+  };
+
+  app.post('/api/diagnostics/client-error', (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const bucket = diagnosticRateByIp.get(ip);
+    if (bucket && now < bucket.resetAt) {
+      if (bucket.count >= 30) {
+        return res.status(429).json({ ok: false });
+      }
+      bucket.count += 1;
+    } else {
+      diagnosticRateByIp.set(ip, { count: 1, resetAt: now + 60_000 });
+      if (diagnosticRateByIp.size > 500) {
+        diagnosticRateByIp.clear();
+      }
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const allowedOrigins = new Set(['frontend', 'backend', 'database', 'network', 'chunk_load']);
+    const origin = (
+      typeof body.origin === 'string' && allowedOrigins.has(body.origin) ? body.origin : 'frontend'
+    ) as DiagnosticLogEntry['origin'];
+
+    const entry: DiagnosticLogEntry = {
+      errorId: sanitizeServerDiagnosticText(body.errorId || `BHG-${Date.now().toString(36).toUpperCase()}`, 32),
+      timestamp: new Date().toISOString(),
+      origin,
+      route: sanitizeServerDiagnosticText(body.route || '/', 120),
+      component: sanitizeServerDiagnosticText(body.component || 'Unknown', 80),
+      operation: sanitizeServerDiagnosticText(body.operation || 'render', 80),
+      endpoint: sanitizeServerDiagnosticText(body.endpoint || '', 140),
+      statusCode: typeof body.statusCode === 'number' && Number.isFinite(body.statusCode) ? body.statusCode : undefined,
+      message: sanitizeServerDiagnosticText(body.message || 'Client diagnostic event', 280),
+      viewport: typeof body.viewport === 'string' ? sanitizeServerDiagnosticText(body.viewport, 24) : undefined,
+    };
+
+    pushDiagnosticLog(entry);
+    console.warn(
+      `[BHG-CLIENT-ERROR] [${entry.errorId}] origin=${entry.origin} route=${entry.route} component=${entry.component} op=${entry.operation}${entry.endpoint ? ` endpoint=${entry.endpoint}` : ''}${entry.statusCode ? ` status=${entry.statusCode}` : ''} msg="${entry.message}"`
+    );
+    return res.status(202).json({ ok: true, errorId: entry.errorId });
   });
 
-  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const status =
-      typeof (err as { status?: unknown })?.status === 'number'
-        ? ((err as { status: number }).status)
-        : 500;
-    const message = err instanceof Error ? err.message : 'Unexpected server error.';
-    res.status(status).json({ error: message });
+  app.get('/api/admin/diagnostics/errors', requireAdmin, (_req, res) => {
+    return res.json({ errors: diagnosticLogBuffer });
   });
 
   // --- SEO & Security Crawler Endpoints: robots.txt, sitemap.xml, security.txt ---
@@ -5064,25 +5134,48 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
   });
 
   // Return structured JSON 404 for unmatched /api/* endpoints
-  app.use('/api', (_req, res) => {
-    res.status(404).json({ error: 'API endpoint not found.' });
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: 'API endpoint not found.',
+      endpoint: req.originalUrl.split('?')[0],
+    });
   });
 
   // Global error handler so unexpected route/middleware errors return clean JSON instead of crashing serverless functions
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    console.error(`[BHG-SERVER] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
-    if (res.headersSent) {
-      return;
-    }
     const statusCode =
       err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
         ? (err as { status: number }).status
         : 500;
+    const rawMsg = err instanceof Error ? err.message : String(err || 'Unexpected server error');
+    const isDatabaseError = /redis|upstash|kv|bhg-lms\.json|enoent|eacces|database|persist/i.test(rawMsg);
+    const errorId = `BHG-SRV-${Date.now().toString(36).slice(-4).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+    const cleanEndpoint = (req.originalUrl || req.url || '').split('?')[0];
+
+    const entry: DiagnosticLogEntry = {
+      errorId,
+      timestamp: new Date().toISOString(),
+      origin: isDatabaseError ? 'database' : 'backend',
+      route: cleanEndpoint,
+      component: 'ExpressRouter',
+      operation: req.method,
+      endpoint: cleanEndpoint,
+      statusCode,
+      message: sanitizeServerDiagnosticText(rawMsg, 280),
+    };
+    pushDiagnosticLog(entry);
+    console.error(
+      `[BHG-SERVER-ERROR] [${errorId}] origin=${entry.origin} ${req.method} ${cleanEndpoint} status=${statusCode} msg="${entry.message}"`
+    );
+
+    if (res.headersSent) {
+      return;
+    }
     const message =
       statusCode >= 400 && statusCode < 500 && err instanceof Error
         ? err.message
         : 'An unexpected server error occurred. Please try again.';
-    res.status(statusCode).json({ error: message });
+    res.status(statusCode).json({ error: message, errorId });
   });
 
   return app;

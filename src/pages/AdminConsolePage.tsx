@@ -79,6 +79,8 @@ import { AdminExamsPanel } from '../components/admin/AdminExamsPanel';
 import { AdminBirthdaysPanel } from '../components/admin/AdminBirthdaysPanel';
 import { AdminTeacherPromptsPanel } from '../components/admin/AdminTeacherPromptsPanel';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
+import { SectionErrorBoundary } from '../components/ErrorBoundary';
+import { safeDatetimeLocalValue } from '../lib/errorReporting';
 import {
   TEACHER_APPLICATION_STATUSES,
   resolveTeacherApplicationStatus,
@@ -1498,11 +1500,13 @@ export const AdminConsolePage: React.FC = () => {
         </div>
 
         {/* Automatic Birthday Celebration Banner */}
-        <BirthdayCelebrationBanner
-          feed={birthdayFeed}
-          onRefreshFeed={loadBirthdayFeed}
-          compact
-        />
+        <SectionErrorBoundary sectionName="Birthday Celebration Banner" silent>
+          <BirthdayCelebrationBanner
+            feed={birthdayFeed}
+            onRefreshFeed={loadBirthdayFeed}
+            compact
+          />
+        </SectionErrorBoundary>
 
         {/* Summary Stats, Persistent Admin Notifications & Recent Registrations */}
         {isAdmin && registrationCentre ? (
@@ -1762,17 +1766,19 @@ export const AdminConsolePage: React.FC = () => {
         </div>
 
         {tab === 'registration_centre' && isAdmin && registrationCentre && (
-          <RegistrationCentrePanel
-            data={registrationCentre}
-            courses={courses}
-            activeSubTab={regSubTab}
-            onChangeSubTab={setRegSubTab}
-            onOpenDirectEnroll={() => setShowDirectEnrollModal(true)}
-            onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
-            onRefresh={loadAll}
-            onNotice={(msg) => setNotice(msg)}
-            onError={(msg) => setError(msg)}
-          />
+          <SectionErrorBoundary sectionName="Registration & Applications Centre">
+            <RegistrationCentrePanel
+              data={registrationCentre}
+              courses={courses}
+              activeSubTab={regSubTab}
+              onChangeSubTab={setRegSubTab}
+              onOpenDirectEnroll={() => setShowDirectEnrollModal(true)}
+              onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
+              onRefresh={loadAll}
+              onNotice={(msg) => setNotice(msg)}
+              onError={(msg) => setError(msg)}
+            />
+          </SectionErrorBoundary>
         )}
 
         {tab === 'teacher_apps' && isAdmin && (
@@ -3041,7 +3047,11 @@ export const AdminConsolePage: React.FC = () => {
 
         {tab === 'routine' && (
           <div className="space-y-6">
-            {isAdmin && <AdminTeacherPromptsPanel />}
+            {isAdmin && (
+              <SectionErrorBoundary sectionName="Teacher Morning Class Prompts">
+                <AdminTeacherPromptsPanel />
+              </SectionErrorBoundary>
+            )}
             <div className="grid lg:grid-cols-12 gap-8">
             <form
               onSubmit={handleCreateRoutineSlot}
@@ -3653,9 +3663,15 @@ export const AdminConsolePage: React.FC = () => {
             </div>
           </div>
         )}
-        {tab === 'online_exams' && isAdmin && <AdminExamsPanel courses={courses} />}
+        {tab === 'online_exams' && isAdmin && (
+          <SectionErrorBoundary sectionName="Online Examinations Administration">
+            <AdminExamsPanel courses={courses} />
+          </SectionErrorBoundary>
+        )}
         {tab === 'birthdays' && isAdmin && (
-          <AdminBirthdaysPanel onSettingsChanged={loadBirthdayFeed} />
+          <SectionErrorBoundary sectionName="Birthday Celebration Management">
+            <AdminBirthdaysPanel onSettingsChanged={loadBirthdayFeed} />
+          </SectionErrorBoundary>
         )}
         {tab === 'exams' && (
           <div className="grid lg:grid-cols-12 gap-8">
@@ -3725,14 +3741,18 @@ export const AdminConsolePage: React.FC = () => {
                 <div className="divide-y divide-brand-navy/10">
                   {examDates.map((exam) => {
                     const localValue =
-                      examDateEdits[exam.id] ?? new Date(exam.examDate).toISOString().slice(0, 16);
+                      examDateEdits[exam.id] ?? safeDatetimeLocalValue(exam.examDate);
+                    const parsedExamDate = new Date(exam.examDate);
+                    const examDateDisplay = Number.isNaN(parsedExamDate.getTime())
+                      ? exam.examDate || 'Date pending'
+                      : parsedExamDate.toLocaleString();
                     return (
                       <div key={exam.id} className="py-4 space-y-3">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
                             <p className="font-semibold text-sm text-brand-navy">{exam.title}</p>
                             <p className="text-xs text-brand-navy/60 tabular-nums">
-                              {exam.track} · {new Date(exam.examDate).toLocaleString()}
+                              {exam.track} · {examDateDisplay}
                             </p>
                           </div>
                           <button

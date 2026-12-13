@@ -164,18 +164,18 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
           </button>
         </div>
 
-        {data && (
+        {data?.summary && (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             {[
-              { label: 'Total Exams', value: data.summary.totalExams },
-              { label: 'Published', value: data.summary.publishedExams },
-              { label: 'Active Now', value: data.summary.activeAttempts },
-              { label: 'Submissions', value: data.summary.submittedAttempts },
-              { label: 'Pending Theory', value: data.summary.pendingTheoryGrading, warn: data.summary.pendingTheoryGrading > 0 },
+              { label: 'Total Exams', value: data.summary.totalExams ?? 0 },
+              { label: 'Published', value: data.summary.publishedExams ?? 0 },
+              { label: 'Active Now', value: data.summary.activeAttempts ?? 0 },
+              { label: 'Submissions', value: data.summary.submittedAttempts ?? 0 },
+              { label: 'Pending Theory', value: data.summary.pendingTheoryGrading ?? 0, warn: (data.summary.pendingTheoryGrading ?? 0) > 0 },
               {
                 label: 'Security Violations',
-                value: data.summary.totalSecurityViolations,
-                danger: data.summary.totalSecurityViolations > 0,
+                value: data.summary.totalSecurityViolations ?? 0,
+                danger: (data.summary.totalSecurityViolations ?? 0) > 0,
               },
             ].map((kpi) => (
               <div key={kpi.label} className="p-3.5 rounded-xl bg-brand-offwhite border border-brand-navy/10">
@@ -205,9 +205,9 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
         <div className="inline-flex flex-wrap gap-1 p-1 bg-brand-offwhite border border-brand-navy/10 rounded-lg">
           {(
             [
-              { id: 'monitor', label: `All Examinations (${data?.exams.length ?? 0})`, icon: ClipboardCheck },
-              { id: 'results', label: `Recent Results & Violations (${data?.recentResults.length ?? 0})`, icon: ShieldAlert },
-              { id: 'permissions', label: `Teacher Permissions (${data?.teachers.length ?? 0})`, icon: UserCheck },
+              { id: 'monitor', label: `All Examinations (${Array.isArray(data?.exams) ? data.exams.length : 0})`, icon: ClipboardCheck },
+              { id: 'results', label: `Recent Results & Violations (${Array.isArray(data?.recentResults) ? data.recentResults.length : 0})`, icon: ShieldAlert },
+              { id: 'permissions', label: `Teacher Permissions (${Array.isArray(data?.teachers) ? data.teachers.length : 0})`, icon: UserCheck },
               { id: 'create', label: 'Create / Edit Exams', icon: BarChart3 },
             ] as const
           ).map((item) => (
@@ -230,7 +230,7 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
         <div className="bg-white rounded-xl border border-brand-navy/10 overflow-hidden">
           {loading && !data ? (
             <p className="p-8 text-center text-sm text-brand-navy/60">Loading platform examinations...</p>
-          ) : !data || data.exams.length === 0 ? (
+          ) : !data || !Array.isArray(data.exams) || data.exams.length === 0 ? (
             <div className="p-8 text-center space-y-3">
               <p className="text-sm text-brand-navy/65">
                 No online examinations have been created yet across the platform.
@@ -255,7 +255,7 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
                       </p>
                       <h3 className="font-serif text-lg font-bold text-brand-navy">{exam.title}</h3>
                       <p className="text-xs text-brand-navy/70 tabular-nums">
-                        {exam.durationMinutes} mins · {exam.questions.length} Qs · {exam.totalMarks} marks · Opens{' '}
+                        {exam.durationMinutes} mins · {Array.isArray(exam.questions) ? exam.questions.length : 0} Qs · {exam.totalMarks} marks · Opens{' '}
                         {formatGhanaDateTime(exam.startsAt)} · Closes {formatGhanaDateTime(exam.closesAt)}
                       </p>
                     </div>
@@ -264,23 +264,23 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
                       <div>
                         <span className="block text-[10px] uppercase text-brand-navy/55">Submissions</span>
                         <strong className="text-sm text-brand-navy">
-                          {exam.metrics.submittedCount}/{exam.metrics.assignedStudentsCount}
+                          {exam.metrics?.submittedCount ?? 0}/{exam.metrics?.assignedStudentsCount ?? 0}
                         </strong>
                       </div>
                       <div>
                         <span className="block text-[10px] uppercase text-brand-navy/55">Average</span>
                         <strong className="text-sm text-brand-navy">
-                          {exam.metrics.submittedCount > 0 ? `${exam.metrics.averagePercentage}%` : '—'}
+                          {(exam.metrics?.submittedCount ?? 0) > 0 ? `${exam.metrics?.averagePercentage ?? 0}%` : '—'}
                         </strong>
                       </div>
                       <div>
                         <span className="block text-[10px] uppercase text-brand-navy/55">Violations</span>
                         <strong
                           className={`text-sm ${
-                            exam.metrics.totalViolations > 0 ? 'text-red-700' : 'text-emerald-700'
+                            (exam.metrics?.totalViolations ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'
                           }`}
                         >
-                          {exam.metrics.totalViolations}
+                          {exam.metrics?.totalViolations ?? 0}
                         </strong>
                       </div>
                     </div>
@@ -351,7 +351,7 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
       {/* SUBTAB 2: RECENT RESULTS & SECURITY VIOLATIONS */}
       {subTab === 'results' && data && (
         <div className="bg-white rounded-xl border border-brand-navy/10 overflow-hidden">
-          {data.recentResults.length === 0 ? (
+          {!Array.isArray(data.recentResults) || data.recentResults.length === 0 ? (
             <p className="p-8 text-center text-sm text-brand-navy/65">
               No student examination submissions recorded yet.
             </p>
@@ -373,6 +373,7 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
                 <tbody className="divide-y divide-brand-navy/10">
                   {data.recentResults.map((row) => {
                     const isOpen = expandedViolationId === row.attemptId;
+                    const violations = Array.isArray(row.violations) ? row.violations : [];
                     return (
                       <React.Fragment key={row.attemptId}>
                         <tr className="hover:bg-brand-offwhite/50">
@@ -428,16 +429,16 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
                             </button>
                           </td>
                         </tr>
-                        {isOpen && row.violations.length > 0 && (
+                        {isOpen && violations.length > 0 && (
                           <tr className="bg-red-50/40">
                             <td colSpan={8} className="px-6 py-3.5">
                               <ul className="space-y-1 text-xs text-red-950">
-                                {row.violations.map((v) => (
+                                {violations.map((v) => (
                                   <li key={v.id} className="tabular-nums">
                                     <span className="font-mono text-red-800 mr-2">
                                       {formatGhanaDateTime(v.occurredAt)}
                                     </span>
-                                    <strong className="uppercase mr-1.5">{v.type.replace(/_/g, ' ')}:</strong>
+                                    <strong className="uppercase mr-1.5">{String(v.type || '').replace(/_/g, ' ')}:</strong>
                                     {v.detail}
                                   </li>
                                 ))}
@@ -467,12 +468,14 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
               or require Administrator review.
             </p>
           </div>
-          {data.teachers.length === 0 ? (
+          {!Array.isArray(data.teachers) || data.teachers.length === 0 ? (
             <p className="p-8 text-center text-sm text-brand-navy/65">No teacher accounts registered yet.</p>
           ) : (
             <div className="divide-y divide-brand-navy/10">
               {data.teachers.map((t) => {
                 const saving = savingTeacherId === t.id;
+                const canCreate = Boolean(t.examPermissions?.canCreateExams);
+                const canPublish = Boolean(t.examPermissions?.canPublishExams);
                 return (
                   <div
                     key={t.id}
@@ -494,11 +497,11 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
                         <input
                           type="checkbox"
                           disabled={saving}
-                          checked={t.examPermissions.canCreateExams}
+                          checked={canCreate}
                           onChange={(e) =>
                             handleUpdateTeacherPermission(t.id, t.name, {
                               canCreateExams: e.target.checked,
-                              canPublishExams: e.target.checked ? t.examPermissions.canPublishExams : false,
+                              canPublishExams: e.target.checked ? canPublish : false,
                             })
                           }
                         />
@@ -508,11 +511,11 @@ export const AdminExamsPanel: React.FC<AdminExamsPanelProps> = ({ courses }) => 
                       <label className="inline-flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
-                          disabled={saving || !t.examPermissions.canCreateExams}
-                          checked={t.examPermissions.canPublishExams}
+                          disabled={saving || !canCreate}
+                          checked={canPublish}
                           onChange={(e) =>
                             handleUpdateTeacherPermission(t.id, t.name, {
-                              canCreateExams: t.examPermissions.canCreateExams,
+                              canCreateExams: canCreate,
                               canPublishExams: e.target.checked,
                             })
                           }

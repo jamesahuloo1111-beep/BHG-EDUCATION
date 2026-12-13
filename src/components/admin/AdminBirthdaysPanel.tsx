@@ -84,13 +84,15 @@ export const AdminBirthdaysPanel: React.FC<AdminBirthdaysPanelProps> = ({ onSett
     try {
       const res = await api.getAdminBirthdaysOverview();
       setData(res);
-      setEnabled(res.settings.enabled);
-      setAnimationsEnabled(res.settings.animationsEnabled);
-      setWishesEnabled(res.settings.wishesEnabled);
-      setRequireWishApproval(res.settings.requireWishApproval);
-      setNotificationsEnabled(res.settings.notificationsEnabled);
-      setBannerStyle(res.settings.bannerStyle);
-      setUpcomingWindowDays(res.settings.upcomingWindowDays);
+      if (res?.settings) {
+        setEnabled(Boolean(res.settings.enabled));
+        setAnimationsEnabled(Boolean(res.settings.animationsEnabled));
+        setWishesEnabled(Boolean(res.settings.wishesEnabled));
+        setRequireWishApproval(Boolean(res.settings.requireWishApproval));
+        setNotificationsEnabled(Boolean(res.settings.notificationsEnabled));
+        setBannerStyle(res.settings.bannerStyle || 'royal_gold');
+        setUpcomingWindowDays(Number(res.settings.upcomingWindowDays) || 30);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Birthday Management data.');
     } finally {
@@ -207,40 +209,40 @@ export const AdminBirthdaysPanel: React.FC<AdminBirthdaysPanelProps> = ({ onSett
       )}
 
       {/* KPI Metrics */}
-      {data && (
+      {data?.summary && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white rounded-xl border border-brand-navy/10 p-4 space-y-1">
             <p className="text-xs font-medium text-brand-navy/60">Celebrating Today</p>
             <p className="font-serif text-2xl font-bold text-brand-navy tabular-nums">
-              {data.summary.celebrantsTodayCount}
+              {data.summary.celebrantsTodayCount ?? 0}
             </p>
             <p className="text-[11px] text-brand-navy/60">Detected in Africa/Accra</p>
           </div>
           <div className="bg-white rounded-xl border border-brand-navy/10 p-4 space-y-1">
             <p className="text-xs font-medium text-brand-navy/60">Upcoming Birthdays</p>
             <p className="font-serif text-2xl font-bold text-brand-navy tabular-nums">
-              {data.summary.upcomingBirthdaysCount}
+              {data.summary.upcomingBirthdaysCount ?? 0}
             </p>
             <p className="text-[11px] text-brand-navy/60">
-              Within next {data.settings.upcomingWindowDays} days
+              Within next {data.settings?.upcomingWindowDays ?? upcomingWindowDays} days
             </p>
           </div>
           <div className="bg-white rounded-xl border border-brand-navy/10 p-4 space-y-1">
             <p className="text-xs font-medium text-brand-navy/60">Community Wishes</p>
             <p className="font-serif text-2xl font-bold text-brand-navy tabular-nums">
-              {data.summary.totalWishes}
+              {data.summary.totalWishes ?? 0}
             </p>
             <p className="text-[11px] text-brand-navy/60 tabular-nums">
-              {data.summary.approvedWishes} approved · {data.summary.pendingWishes} pending
+              {data.summary.approvedWishes ?? 0} approved · {data.summary.pendingWishes ?? 0} pending
             </p>
           </div>
           <div className="bg-white rounded-xl border border-brand-navy/10 p-4 space-y-1">
             <p className="text-xs font-medium text-brand-navy/60">Profiles with Birthdays</p>
             <p className="font-serif text-2xl font-bold text-brand-navy tabular-nums">
-              {data.summary.profilesWithBirthdayCount}
+              {data.summary.profilesWithBirthdayCount ?? 0}
             </p>
             <p className="text-[11px] text-brand-navy/60 tabular-nums">
-              {data.summary.optedInProfilesCount} visible · {data.summary.optedOutProfilesCount}{' '}
+              {data.summary.optedInProfilesCount ?? 0} visible · {data.summary.optedOutProfilesCount ?? 0}{' '}
               private
             </p>
           </div>
@@ -425,24 +427,28 @@ export const AdminBirthdaysPanel: React.FC<AdminBirthdaysPanelProps> = ({ onSett
       </form>
 
       {/* Today's Celebrants & Upcoming Birthdays Snapshot */}
-      {data && (
+      {data && (() => {
+        const celebrantsToday = Array.isArray(data.celebrantsToday) ? data.celebrantsToday : [];
+        const upcomingBirthdays = Array.isArray(data.upcomingBirthdays) ? data.upcomingBirthdays : [];
+        const windowDays = data.settings?.upcomingWindowDays ?? upcomingWindowDays;
+        return (
         <div className="grid lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-2xl border border-brand-navy/10 p-5 space-y-4">
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-brand-navy/10">
               <h3 className="font-serif text-lg font-bold text-brand-navy flex items-center gap-2">
                 <Cake className="w-4 h-4 text-brand-gold" />
-                Celebrating Today ({data.celebrantsToday.length})
+                Celebrating Today ({celebrantsToday.length})
               </h3>
               <span className="text-[11px] font-medium text-brand-navy/60">Month &amp; Day only</span>
             </div>
-            {data.celebrantsToday.length === 0 ? (
+            {celebrantsToday.length === 0 ? (
               <p className="text-xs text-brand-navy/65 py-4">
                 No opted-in students or teachers are celebrating a birthday today ({data.ghanaDate},
                 Ghana time).
               </p>
             ) : (
               <div className="space-y-2.5">
-                {data.celebrantsToday.map((c) => (
+                {celebrantsToday.map((c) => (
                   <div
                     key={c.userId}
                     className="flex items-center justify-between gap-3 p-3 rounded-xl bg-brand-offwhite border border-brand-navy/10"
@@ -467,20 +473,20 @@ export const AdminBirthdaysPanel: React.FC<AdminBirthdaysPanelProps> = ({ onSett
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-brand-navy/10">
               <h3 className="font-serif text-lg font-bold text-brand-navy flex items-center gap-2">
                 <CalendarDays className="w-4 h-4 text-brand-gold" />
-                Upcoming Birthdays ({data.upcomingBirthdays.length})
+                Upcoming Birthdays ({upcomingBirthdays.length})
               </h3>
               <span className="text-[11px] font-medium text-brand-navy/60 tabular-nums">
-                Next {data.settings.upcomingWindowDays} days
+                Next {windowDays} days
               </span>
             </div>
-            {data.upcomingBirthdays.length === 0 ? (
+            {upcomingBirthdays.length === 0 ? (
               <p className="text-xs text-brand-navy/65 py-4">
-                No upcoming opted-in birthdays within the next {data.settings.upcomingWindowDays}{' '}
+                No upcoming opted-in birthdays within the next {windowDays}{' '}
                 days.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-                {data.upcomingBirthdays.map((u) => (
+                {upcomingBirthdays.map((u) => (
                   <div
                     key={u.userId}
                     className="flex items-center justify-between gap-3 p-3 rounded-xl bg-brand-offwhite border border-brand-navy/10"
@@ -500,7 +506,8 @@ export const AdminBirthdaysPanel: React.FC<AdminBirthdaysPanelProps> = ({ onSett
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Community Birthday Wishes Moderation Queue */}
       <div className="bg-white rounded-2xl border border-brand-navy/10 p-6 space-y-4">

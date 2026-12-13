@@ -143,12 +143,17 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
 
   if (!student) return null;
 
-  const studentEnrollments = enrollments.filter((e) => e.userId === student.id);
-  const studentPayments = payments.filter((p) => p.userId === student.id);
-  const studentAdmissions = admissions.filter(
-    (a) => a.userId === student.id || (a.contactEmail && a.contactEmail.toLowerCase() === student.email.toLowerCase())
+  const studentEmailLower = (student.email || '').toLowerCase();
+  const studentEnrollments = (Array.isArray(enrollments) ? enrollments : []).filter((e) => e.userId === student.id);
+  const studentPayments = (Array.isArray(payments) ? payments : []).filter((p) => p.userId === student.id);
+  const studentAdmissions = (Array.isArray(admissions) ? admissions : []).filter(
+    (a) =>
+      a.userId === student.id ||
+      (Boolean(a.contactEmail) && Boolean(studentEmailLower) && a.contactEmail!.toLowerCase() === studentEmailLower)
   );
-  const studentDocs = documents.filter((d) => d.ownerType === 'student' && d.ownerUserId === student.id);
+  const studentDocs = (Array.isArray(documents) ? documents : []).filter(
+    (d) => d.ownerType === 'student' && d.ownerUserId === student.id
+  );
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -466,6 +471,7 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                   </select>
                 </label>
                 <DateOfBirthField
+                  key={student.id}
                   compact
                   label="Date of Birth (Day, Month & Year)"
                   value={dateOfBirth}

@@ -66,7 +66,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshEnrollments = useCallback(async () => {
     try {
       const res = await api.getEnrollments();
-      setEnrollments(res.enrollments);
+      setEnrollments(Array.isArray(res?.enrollments) ? res.enrollments : []);
     } catch {
       setEnrollments([]);
     }
@@ -117,7 +117,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthLoading(false);
     try {
       const res = await api.getEnrollments();
-      setEnrollments(res.enrollments);
+      setEnrollments(Array.isArray(res?.enrollments) ? res.enrollments : []);
     } catch {
       setEnrollments([]);
     }

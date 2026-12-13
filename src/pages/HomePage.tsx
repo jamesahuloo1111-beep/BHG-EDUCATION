@@ -8,6 +8,7 @@ import { CourseCoverVisual } from '../components/CourseCoverVisual';
 import { LogoIcon } from '../components/Layout';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
+import { SectionErrorBoundary } from '../components/ErrorBoundary';
 
 export const HomePage: React.FC = () => {
   const [featuredCourses, setFeaturedCourses] = useState<Course[]>([]);
@@ -66,10 +67,12 @@ export const HomePage: React.FC = () => {
   return (
     <div className="pt-18">
       {/* Automatic Birthday Celebration Banner (shown only on active birthdays) */}
-      {birthdayFeed?.settings.enabled && birthdayFeed.celebrantsToday.length > 0 && (
+      {birthdayFeed?.settings?.enabled && Array.isArray(birthdayFeed?.celebrantsToday) && birthdayFeed.celebrantsToday.length > 0 && (
         <div className="bg-brand-offwhite pt-6 px-6">
           <div className="max-w-7xl mx-auto">
-            <BirthdayCelebrationBanner feed={birthdayFeed} onRefreshFeed={loadBirthdayFeed} />
+            <SectionErrorBoundary sectionName="Birthday Celebration Banner" silent>
+              <BirthdayCelebrationBanner feed={birthdayFeed} onRefreshFeed={loadBirthdayFeed} />
+            </SectionErrorBoundary>
           </div>
         </div>
       )}
@@ -519,10 +522,12 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* Upcoming Community Birthdays */}
-      {birthdayFeed?.settings.enabled && (
+      {birthdayFeed?.settings?.enabled && (
         <section className="py-14 px-6 bg-brand-offwhite border-b border-brand-navy/10">
           <div className="max-w-7xl mx-auto">
-            <UpcomingBirthdaysSection feed={birthdayFeed} />
+            <SectionErrorBoundary sectionName="Upcoming Birthdays" silent>
+              <UpcomingBirthdaysSection feed={birthdayFeed} />
+            </SectionErrorBoundary>
           </div>
         </section>
       )}

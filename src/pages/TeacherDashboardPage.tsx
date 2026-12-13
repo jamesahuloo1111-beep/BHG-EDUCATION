@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
   Calendar,
@@ -28,6 +28,7 @@ import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCeleb
 import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
 import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
 import { TeacherMorningClassPromptSection } from '../components/teacher/TeacherMorningClassPromptSection';
+import { SectionErrorBoundary } from '../components/ErrorBoundary';
 import type {
   AiQuestionFormat,
   AiQuestionSetResponse,
@@ -80,7 +81,21 @@ export const TeacherDashboardPage: React.FC = () => {
   const isVerifiedAccess =
     isAdmin || (user?.role === 'instructor' && user.teacherStatus === 'Verified' && !user.isSuspended);
 
-  const [tab, setTab] = useState<TeacherTab>('overview');
+  const [searchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+  const validTabs: TeacherTab[] = ['overview', 'exams', 'schedule', 'live', 'ai', 'students'];
+  const [tab, setTab] = useState<TeacherTab>(() =>
+    initialTabParam && validTabs.includes(initialTabParam as TeacherTab)
+      ? (initialTabParam as TeacherTab)
+      : 'overview'
+  );
+
+  useEffect(() => {
+    const param = searchParams.get('tab');
+    if (param && validTabs.includes(param as TeacherTab)) {
+      setTab(param as TeacherTab);
+    }
+  }, [searchParams]);
   const [data, setData] = useState<TeacherDashboardData | null>(null);
   const [birthdayFeed, setBirthdayFeed] = useState<BirthdayFeedPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,16 +144,19 @@ export const TeacherDashboardPage: React.FC = () => {
     try {
       const res = await api.getTeacherDashboard();
       setData(res);
-      if (res.assignedSubjects.length > 0 && !aiSubjectKey) {
-        const first = res.assignedSubjects[0];
+      const safeAssigned = Array.isArray(res?.assignedSubjects) ? res.assignedSubjects : [];
+      const safeCourses = Array.isArray(res?.courses) ? res.courses : [];
+      if (safeAssigned.length > 0 && !aiSubjectKey) {
+        const first = safeAssigned[0];
         const firstKey = `${first.level}::${first.subjectName}::${first.linkedCourseId}`;
         setAiSubjectKey(firstKey);
         setLiveSubjectKey(firstKey);
       }
-      if (res.courses.length > 0 && !publishCourseId) {
-        setPublishCourseId(res.courses[0].id);
-        if (res.courses[0].modules.length > 0) {
-          setPublishModuleId(res.courses[0].modules[0].id);
+      if (safeCourses.length > 0 && !publishCourseId) {
+        setPublishCourseId(safeCourses[0].id);
+        const firstModules = Array.isArray(safeCourses[0]?.modules) ? safeCourses[0].modules : [];
+        if (firstModules.length > 0) {
+          setPublishModuleId(firstModules[0].id);
         }
       }
     } catch (err) {
@@ -518,11 +536,13 @@ export const TeacherDashboardPage: React.FC = () => {
     <div className="pt-26 pb-20 px-6 min-h-screen bg-brand-offwhite">
       <div className="max-w-7xl mx-auto space-y-8">
         {/* Automatic Birthday Celebration Banner */}
-        <BirthdayCelebrationBanner
-          feed={birthdayFeed}
-          onRefreshFeed={loadBirthdayFeed}
-          compact
-        />
+        <SectionErrorBoundary sectionName="Birthday Celebration Banner" silent>
+          <BirthdayCelebrationBanner
+            feed={birthdayFeed}
+            onRefreshFeed={loadBirthdayFeed}
+            compact
+          />
+        </SectionErrorBoundary>
 
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-brand-navy/10">
@@ -569,7 +589,9 @@ export const TeacherDashboardPage: React.FC = () => {
         </div>
 
         {/* Morning Class Prompt & 12-Hour WhatsApp Alerts */}
-        <TeacherMorningClassPromptSection teacherName={user?.name} />
+        <SectionErrorBoundary sectionName="Morning Class Prompts & WhatsApp Alerts">
+          <TeacherMorningClassPromptSection teacherName={user?.name} isAdmin={isAdmin} />
+        </SectionErrorBoundary>
 
         {/* 4 Summary KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -672,11 +694,13 @@ export const TeacherDashboardPage: React.FC = () => {
 
         {/* ONLINE EXAMINATIONS & QUIZZES WORKSPACE */}
         {tab === 'exams' && (
-          <TeacherExamManager
-            assignedSubjects={assignedSubjects}
-            courses={courses}
-            isAdmin={isAdmin}
-          />
+          <SectionErrorBoundary sectionName="Online Examinations & Quizzes">
+            <TeacherExamManager
+              assignedSubjects={assignedSubjects}
+              courses={courses}
+              isAdmin={isAdmin}
+            />
+          </SectionErrorBoundary>
         )}
 
         {/* SECTION 1 & 2: SCHEDULE + LIVE CLASS */}
@@ -1471,8 +1495,12 @@ export const TeacherDashboardPage: React.FC = () => {
 
         {/* Community Birthdays & Teacher Birthday Privacy Settings */}
         <div className="space-y-6 pt-2">
-          <UpcomingBirthdaysSection feed={birthdayFeed} compact />
-          <BirthdayProfileCard onUpdated={loadBirthdayFeed} />
+          <SectionErrorBoundary sectionName="Upcoming Birthdays" silent>
+            <UpcomingBirthdaysSection feed={birthdayFeed} compact />
+          </SectionErrorBoundary>
+          <SectionErrorBoundary sectionName="Birthday Preferences">
+            <BirthdayProfileCard onUpdated={loadBirthdayFeed} />
+          </SectionErrorBoundary>
         </div>
       </div>
     </div>

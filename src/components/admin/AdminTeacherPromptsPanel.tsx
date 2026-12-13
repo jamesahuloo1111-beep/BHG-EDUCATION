@@ -128,30 +128,30 @@ export const AdminTeacherPromptsPanel: React.FC = () => {
             <div className="p-3 rounded-lg bg-brand-offwhite border border-brand-navy/10">
               <p className="text-brand-navy/60">Classes Today</p>
               <p className="font-serif text-2xl font-bold text-brand-navy tabular-nums mt-0.5">
-                {data.summary.classesTodayCount}
+                {data.summary?.classesTodayCount ?? 0}
               </p>
             </div>
             <div className="p-3 rounded-lg bg-brand-offwhite border border-brand-navy/10">
               <p className="text-brand-navy/60">WhatsApp Sent</p>
               <p className="font-serif text-2xl font-bold text-emerald-700 tabular-nums mt-0.5">
-                {data.summary.whatsappSentCount}
+                {data.summary?.whatsappSentCount ?? 0}
               </p>
             </div>
             <div className="p-3 rounded-lg bg-brand-offwhite border border-brand-navy/10">
               <p className="text-brand-navy/60">Teachers Confirmed</p>
               <p className="font-serif text-2xl font-bold text-brand-navy tabular-nums mt-0.5">
-                {data.summary.acknowledgedCount}
+                {data.summary?.acknowledgedCount ?? 0}
               </p>
             </div>
             <div className="p-3 rounded-lg bg-brand-offwhite border border-brand-navy/10">
               <p className="text-brand-navy/60">Missing WhatsApp #</p>
               <p className="font-serif text-2xl font-bold text-amber-800 tabular-nums mt-0.5">
-                {data.summary.missingPhoneCount}
+                {data.summary?.missingPhoneCount ?? 0}
               </p>
             </div>
           </div>
 
-          {data.prompts.length === 0 ? (
+          {!Array.isArray(data.prompts) || data.prompts.length === 0 ? (
             <p className="text-xs text-brand-navy/65 py-3">
               No verified teachers have classes scheduled today or within the next 12 hours.
             </p>

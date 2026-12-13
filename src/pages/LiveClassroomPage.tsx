@@ -119,10 +119,11 @@ export const LiveClassroomPage: React.FC = () => {
     api
       .getLiveSessions()
       .then((res) => {
-        setSessions(res.sessions);
-        if (res.sessions.length > 0) {
-          const matched = requestedSessionId ? res.sessions.find((s) => s.id === requestedSessionId) : undefined;
-          setActiveSessionId(matched ? matched.id : res.sessions[0].id);
+        const list = Array.isArray(res?.sessions) ? res.sessions : [];
+        setSessions(list);
+        if (list.length > 0) {
+          const matched = requestedSessionId ? list.find((s) => s.id === requestedSessionId) : undefined;
+          setActiveSessionId(matched ? matched.id : list[0].id);
         }
       })
       .catch(() => {});
@@ -187,11 +188,11 @@ export const LiveClassroomPage: React.FC = () => {
     }
     api
       .getClassroomMessages(activeClassroom.id)
-      .then((res) => setClassroomMessages(res.messages))
+      .then((res) => setClassroomMessages(Array.isArray(res?.messages) ? res.messages : []))
       .catch(() => setClassroomMessages([]));
     api
       .getClassroomMaterials(activeClassroom.id)
-      .then((res) => setMaterials(res.materials))
+      .then((res) => setMaterials(Array.isArray(res?.materials) ? res.materials : []))
       .catch(() => setMaterials([]));
 
     if (firebaseUser) {
@@ -209,7 +210,7 @@ export const LiveClassroomPage: React.FC = () => {
     }
     api
       .getLiveMessages(activeSessionId)
-      .then((res) => setLegacyMessages(res.messages))
+      .then((res) => setLegacyMessages(Array.isArray(res?.messages) ? res.messages : []))
       .catch(() => setLegacyMessages([]));
   }, [user, activeClassroom, activeSessionId]);
 

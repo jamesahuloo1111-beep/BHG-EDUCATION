@@ -59,7 +59,7 @@ export async function syncClassroomToFirestore(
     bhgUser.role === 'admin' ||
     bhgUser.role === 'instructor' ||
     classroom.createdByUserId === bhgUser.id ||
-    classroom.assignedTeacherIds.includes(bhgUser.id);
+    (Array.isArray(classroom.assignedTeacherIds) && classroom.assignedTeacherIds.includes(bhgUser.id));
   if (!isStaffHost) return false;
 
   const cid = toFirestoreSafeId(classroom.id);
@@ -67,17 +67,20 @@ export async function syncClassroomToFirestore(
 
   try {
     const snap = await getDoc(classroomRef);
+    const safeTitle = String(classroom.topic || classroom.subjectName || 'Live Lesson').slice(0, 180);
+    const safeSubject = String(classroom.subjectName || 'General').slice(0, 100);
+    const safeScheduledAt = String(classroom.startTimeIso || '').slice(0, 64);
     if (!snap.exists()) {
       await setDoc(classroomRef, {
         classroomId: cid,
-        title: (classroom.topic || classroom.subjectName).slice(0, 180),
-        subjectName: classroom.subjectName.slice(0, 100),
+        title: safeTitle,
+        subjectName: safeSubject,
         level: classroom.level,
         hostUid: fbUser.uid,
         hostName: (bhgUser.name || fbUser.displayName || 'BHG Faculty').slice(0, 120),
         status: 'scheduled',
         maxParticipants: Math.min(100, Math.max(2, classroom.maxParticipants || 100)),
-        scheduledAt: classroom.startTimeIso.slice(0, 64),
+        scheduledAt: safeScheduledAt,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -92,8 +95,8 @@ export async function syncClassroomToFirestore(
       if (existingData?.status !== 'ended' && (existingData?.hostUid === fbUser.uid || bhgUser.role === 'admin')) {
         await updateDoc(classroomRef, {
           status: classroom.status,
-          title: (classroom.topic || classroom.subjectName).slice(0, 180),
-          scheduledAt: classroom.startTimeIso.slice(0, 64),
+          title: safeTitle,
+          scheduledAt: safeScheduledAt,
           updatedAt: serverTimestamp(),
         });
       }
@@ -130,7 +133,7 @@ export async function ensureFirestoreClassroomRosterMember(
       bhgUser.role === 'admin' ||
       bhgUser.role === 'instructor' ||
       classroom.createdByUserId === bhgUser.id ||
-      classroom.assignedTeacherIds.includes(bhgUser.id);
+      (Array.isArray(classroom.assignedTeacherIds) && classroom.assignedTeacherIds.includes(bhgUser.id));
     const displayName = (bhgUser.name || fbUser.displayName || 'BHG Participant').slice(0, 120);
 
     if (!rosterSnap.exists()) {

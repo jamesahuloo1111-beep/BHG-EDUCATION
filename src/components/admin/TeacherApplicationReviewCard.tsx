@@ -97,9 +97,11 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
   const [suspensionReason, setSuspensionReason] = useState('');
   const [editingSubjects, setEditingSubjects] = useState(false);
   const [subjectList, setSubjectList] = useState<TeacherAssignedSubject[]>(
-    linkedTeacher?.assignedSubjects && linkedTeacher.assignedSubjects.length > 0
+    Array.isArray(linkedTeacher?.assignedSubjects) && linkedTeacher.assignedSubjects.length > 0
       ? linkedTeacher.assignedSubjects
-      : app.subjectsTaught
+      : Array.isArray(app.subjectsTaught)
+        ? app.subjectsTaught
+        : []
   );
 
   const [busy, setBusy] = useState(false);
@@ -114,9 +116,11 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
 
   useEffect(() => {
     setSubjectList(
-      linkedTeacher?.assignedSubjects && linkedTeacher.assignedSubjects.length > 0
+      Array.isArray(linkedTeacher?.assignedSubjects) && linkedTeacher.assignedSubjects.length > 0
         ? linkedTeacher.assignedSubjects
-        : app.subjectsTaught
+        : Array.isArray(app.subjectsTaught)
+          ? app.subjectsTaught
+          : []
     );
   }, [app.id, app.subjectsTaught, linkedTeacher?.assignedSubjects]);
 

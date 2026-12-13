@@ -16,7 +16,7 @@ export const PackagesPage: React.FC = () => {
   useEffect(() => {
     api
       .getCourses()
-      .then((res) => setCourses(res.courses))
+      .then((res) => setCourses(Array.isArray(res?.courses) ? res.courses : []))
       .catch(() => {});
   }, [user?.id]);
 
@@ -24,7 +24,7 @@ export const PackagesPage: React.FC = () => {
     if (user?.role === 'student') {
       api
         .getMyPayments()
-        .then((res) => setMyPayments(res.payments))
+        .then((res) => setMyPayments(Array.isArray(res?.payments) ? res.payments : []))
         .catch(() => {});
     }
   }, [user?.id, user?.role]);

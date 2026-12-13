@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { safeIsoString } from '../../lib/errorReporting';
 import { downloadExamResultsExcel, downloadExamResultsPdf } from '../../lib/examReports';
 import { formatGhanaDateTime } from '../../lib/time';
 import { ExamPreviewModal } from './ExamPreviewModal';
@@ -184,12 +185,12 @@ export const TeacherExamManager: React.FC<TeacherExamManagerProps> = ({
   const loadManagedExams = async () => {
     try {
       const res = await api.getManagedExams();
-      setExams(res.exams);
-      setPermissions(res.permissions);
-      setStudentRoster(res.studentRoster);
-      setAvailableClasses(res.availableClasses);
-      setNotifications(res.notifications);
-      setUnreadCount(res.unreadNotificationCount);
+      setExams(Array.isArray(res?.exams) ? res.exams : []);
+      if (res?.permissions) setPermissions(res.permissions);
+      setStudentRoster(Array.isArray(res?.studentRoster) ? res.studentRoster : []);
+      setAvailableClasses(Array.isArray(res?.availableClasses) ? res.availableClasses : []);
+      setNotifications(Array.isArray(res?.notifications) ? res.notifications : []);
+      setUnreadCount(Number(res?.unreadNotificationCount) || 0);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load online examinations.');
     } finally {
@@ -317,8 +318,12 @@ export const TeacherExamManager: React.FC<TeacherExamManagerProps> = ({
       setError('Please set both start and closing date/time.');
       return;
     }
-    const startsIso = new Date(startsAtInput).toISOString();
-    const closesIso = new Date(closesAtInput).toISOString();
+    const startsIso = safeIsoString(startsAtInput);
+    const closesIso = safeIsoString(closesAtInput);
+    if (!startsIso || !closesIso) {
+      setError('Please enter valid start and closing dates and times.');
+      return;
+    }
     if (Date.parse(closesIso) <= Date.parse(startsIso)) {
       setError('Closing time must be later than the start time.');
       return;
@@ -1370,8 +1375,8 @@ export const TeacherExamManager: React.FC<TeacherExamManagerProps> = ({
           level={level}
           instructions={instructions}
           durationMinutes={durationMinutes}
-          startsAt={startsAtInput ? new Date(startsAtInput).toISOString() : ''}
-          closesAt={closesAtInput ? new Date(closesAtInput).toISOString() : ''}
+          startsAt={safeIsoString(startsAtInput)}
+          closesAt={safeIsoString(closesAtInput)}
           passPercentage={passPercentage}
           allowStudentReview={allowStudentReview}
           assignedClasses={assignedClasses}

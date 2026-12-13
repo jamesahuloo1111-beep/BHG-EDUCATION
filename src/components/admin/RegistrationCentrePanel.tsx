@@ -21,7 +21,7 @@ import {
   TEACHER_APPLICATION_STATUSES,
   resolveTeacherApplicationStatus,
 } from '../../lib/teacherApplicationStatus';
-import { formatGhanaDateTime } from '../../lib/time';
+import { formatGhanaDateTime, getTodayGhanaDate } from '../../lib/time';
 import type {
   AdminRegistrationCentreData,
   AdmissionRequest,
@@ -118,17 +118,18 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
   );
 
   const teacherById = useMemo(
-    () => new Map<string, PublicUser>(data.teachers.map((t) => [t.id, t])),
-    [data.teachers]
+    () => new Map<string, PublicUser>((Array.isArray(data?.teachers) ? data.teachers : []).map((t) => [t.id, t])),
+    [data?.teachers]
   );
 
   const filteredStudents = useMemo(() => {
     const q = studentQuery.trim().toLowerCase();
-    return data.students.filter((st) => {
+    const list = Array.isArray(data?.students) ? data.students : [];
+    return list.filter((st) => {
       const matchesQ =
         !q ||
-        st.name.toLowerCase().includes(q) ||
-        st.email.toLowerCase().includes(q) ||
+        (st.name || '').toLowerCase().includes(q) ||
+        (st.email || '').toLowerCase().includes(q) ||
         (st.phone || '').toLowerCase().includes(q) ||
         (st.studentCode || '').toLowerCase().includes(q) ||
         (st.gradeLevel || '').toLowerCase().includes(q);
@@ -139,34 +140,37 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
       if (studentStatusFilter === 'active') return !st.isSuspended && !st.requiresPasswordSetup;
       return true;
     });
-  }, [data.students, studentQuery, studentStatusFilter]);
+  }, [data?.students, studentQuery, studentStatusFilter]);
 
   const filteredAdmissions = useMemo(() => {
     const q = studentQuery.trim().toLowerCase();
-    return data.admissions.filter((adm) => {
+    const list = Array.isArray(data?.admissions) ? data.admissions : [];
+    return list.filter((adm) => {
       const matchesQ =
         !q ||
-        adm.applicantName.toLowerCase().includes(q) ||
+        (adm.applicantName || '').toLowerCase().includes(q) ||
         (adm.contactEmail || '').toLowerCase().includes(q) ||
         (adm.contactPhone || '').toLowerCase().includes(q) ||
-        adm.referenceCode.toLowerCase().includes(q);
+        (adm.referenceCode || '').toLowerCase().includes(q);
       if (!matchesQ) return false;
       if (studentStatusFilter === 'pending') return adm.status === 'pending_review';
       return true;
     });
-  }, [data.admissions, studentQuery, studentStatusFilter]);
+  }, [data?.admissions, studentQuery, studentStatusFilter]);
 
   const filteredTeacherApps = useMemo(() => {
     const q = teacherQuery.trim().toLowerCase();
-    return data.teacherApplications.filter((app) => {
+    const list = Array.isArray(data?.teacherApplications) ? data.teacherApplications : [];
+    return list.filter((app) => {
+      const subjects = Array.isArray(app.subjectsTaught) ? app.subjectsTaught : [];
       const matchesQ =
         !q ||
-        app.fullName.toLowerCase().includes(q) ||
-        app.email.toLowerCase().includes(q) ||
-        app.phone.toLowerCase().includes(q) ||
+        (app.fullName || '').toLowerCase().includes(q) ||
+        (app.email || '').toLowerCase().includes(q) ||
+        (app.phone || '').toLowerCase().includes(q) ||
         (app.highestQualification || '').toLowerCase().includes(q) ||
         (app.courseOfStudy || '').toLowerCase().includes(q) ||
-        app.subjectsTaught.some((s) => s.subjectName.toLowerCase().includes(q));
+        subjects.some((s) => (s?.subjectName || '').toLowerCase().includes(q));
       if (!matchesQ) return false;
       if (teacherFilter === 'suspended') {
         return Boolean(teacherById.get(app.userId)?.isSuspended);
@@ -176,35 +180,37 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
       }
       return true;
     });
-  }, [data.teacherApplications, teacherQuery, teacherFilter, teacherById]);
+  }, [data?.teacherApplications, teacherQuery, teacherFilter, teacherById]);
 
   const filteredDocs = useMemo(() => {
     const q = docQuery.trim().toLowerCase();
-    return data.documents.filter((doc) => {
+    const list = Array.isArray(data?.documents) ? data.documents : [];
+    return list.filter((doc) => {
       if (docOwnerFilter !== 'all' && doc.ownerType !== docOwnerFilter) return false;
       if (!q) return true;
       return (
-        doc.originalName.toLowerCase().includes(q) ||
-        doc.applicantName.toLowerCase().includes(q) ||
-        doc.applicantEmail.toLowerCase().includes(q) ||
+        (doc.originalName || '').toLowerCase().includes(q) ||
+        (doc.applicantName || '').toLowerCase().includes(q) ||
+        (doc.applicantEmail || '').toLowerCase().includes(q) ||
         (doc.category || '').toLowerCase().includes(q)
       );
     });
-  }, [data.documents, docQuery, docOwnerFilter]);
+  }, [data?.documents, docQuery, docOwnerFilter]);
 
   const filteredEmails = useMemo(() => {
     const q = emailQuery.trim().toLowerCase();
-    return data.emails.filter((entry) => {
+    const list = Array.isArray(data?.emails) ? data.emails : [];
+    return list.filter((entry) => {
       if (emailTypeFilter !== 'All' && entry.accountType !== emailTypeFilter) return false;
       if (!q) return true;
       return (
-        entry.email.toLowerCase().includes(q) ||
-        entry.name.toLowerCase().includes(q) ||
-        entry.accountType.toLowerCase().includes(q) ||
-        entry.status.toLowerCase().includes(q)
+        (entry.email || '').toLowerCase().includes(q) ||
+        (entry.name || '').toLowerCase().includes(q) ||
+        (entry.accountType || '').toLowerCase().includes(q) ||
+        (entry.status || '').toLowerCase().includes(q)
       );
     });
-  }, [data.emails, emailQuery, emailTypeFilter]);
+  }, [data?.emails, emailQuery, emailTypeFilter]);
 
   const openDocumentPreview = async (doc: SubmittedDocumentEntry) => {
     setLoadingPreviewId(doc.id);
@@ -300,7 +306,7 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `bhg-registered-emails-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `bhg-registered-emails-${getTodayGhanaDate()}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();

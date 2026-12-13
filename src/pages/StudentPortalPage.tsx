@@ -22,6 +22,7 @@ import { LogoIcon } from '../components/Layout';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
 import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
+import { SectionErrorBoundary } from '../components/ErrorBoundary';
 
 const ADMISSION_STATUS_LABELS: Record<AdmissionRequest['status'], string> = {
   pending_review: 'Under Review',
@@ -61,7 +62,7 @@ export const StudentPortalPage: React.FC = () => {
   useEffect(() => {
     api
       .getCourses()
-      .then((res) => setCourses(res.courses))
+      .then((res) => setCourses(Array.isArray(res?.courses) ? res.courses : []))
       .catch(() => {});
   }, [user?.id]);
 
@@ -70,11 +71,11 @@ export const StudentPortalPage: React.FC = () => {
     refreshMe().catch(() => {});
     api
       .getAssignments()
-      .then((res) => setAssignments(res.assignments))
+      .then((res) => setAssignments(Array.isArray(res?.assignments) ? res.assignments : []))
       .catch(() => {});
     api
       .getMyAdmissions()
-      .then((res) => setAdmissions(res.admissions))
+      .then((res) => setAdmissions(Array.isArray(res?.admissions) ? res.admissions : []))
       .catch(() => {});
     api
       .getVirtualClassrooms()
@@ -87,7 +88,7 @@ export const StudentPortalPage: React.FC = () => {
     if (user.role === 'student') {
       api
         .getMyPayments()
-        .then((res) => setMyPayments(res.payments))
+        .then((res) => setMyPayments(Array.isArray(res?.payments) ? res.payments : []))
         .catch(() => {});
     }
 
@@ -157,14 +158,20 @@ export const StudentPortalPage: React.FC = () => {
     );
   }
 
+  const safeEnrollments = Array.isArray(enrollments) ? enrollments : [];
   const courseMap = new Map<string, Course>(courses.map((c) => [c.id, c]));
-  const totalLessonsDone = enrollments.reduce((acc, e) => acc + e.completedLessonIds.length, 0);
-  const quizEntries = enrollments.flatMap((e) => Object.values(e.quizScores));
+  const totalLessonsDone = safeEnrollments.reduce(
+    (acc, e) => acc + (Array.isArray(e?.completedLessonIds) ? e.completedLessonIds.length : 0),
+    0
+  );
+  const quizEntries = safeEnrollments.flatMap((e) =>
+    e?.quizScores && typeof e.quizScores === 'object' ? Object.values(e.quizScores) : []
+  );
   const avgQuizPct =
     quizEntries.length > 0
-      ? Math.round(quizEntries.reduce((acc, q) => acc + q.percentage, 0) / quizEntries.length)
+      ? Math.round(quizEntries.reduce((acc, q) => acc + (Number(q?.percentage) || 0), 0) / quizEntries.length)
       : 0;
-  const certificatesCount = enrollments.filter((e) => Boolean(e.certificateId)).length;
+  const certificatesCount = safeEnrollments.filter((e) => Boolean(e?.certificateId)).length;
   const isStaff = user.role === 'admin' || user.role === 'instructor';
 
   const studentTrack = user.role === 'student' ? resolveUserTrack(user.gradeLevel) : null;
@@ -175,11 +182,13 @@ export const StudentPortalPage: React.FC = () => {
       <div className="max-w-7xl mx-auto space-y-10">
         {/* Automatic Birthday Celebration Banner */}
         <div className="no-print">
-          <BirthdayCelebrationBanner
-            feed={birthdayFeed}
-            onRefreshFeed={loadBirthdayFeed}
-            compact
-          />
+          <SectionErrorBoundary sectionName="Birthday Celebration Banner" silent>
+            <BirthdayCelebrationBanner
+              feed={birthdayFeed}
+              onRefreshFeed={loadBirthdayFeed}
+              compact
+            />
+          </SectionErrorBoundary>
         </div>
 
         {/* Header */}
@@ -243,10 +252,16 @@ export const StudentPortalPage: React.FC = () => {
           ))}
         </div>
 
-        <ExamCountdownWidget trackFilter={studentTrack || undefined} />
+        <SectionErrorBoundary sectionName="Examination Countdown">
+          <ExamCountdownWidget trackFilter={studentTrack || undefined} />
+        </SectionErrorBoundary>
 
         {/* Assigned Online Examinations & Quizzes */}
-        {!isStaff && <StudentExamsSection />}
+        {!isStaff && (
+          <SectionErrorBoundary sectionName="Assigned Online Examinations">
+            <StudentExamsSection />
+          </SectionErrorBoundary>
+        )}
 
         {/* Upcoming Scheduled B.H.G Virtual Classrooms (Ghana Time GMT) */}
         {virtualClassrooms.length > 0 && (
@@ -441,7 +456,9 @@ export const StudentPortalPage: React.FC = () => {
           </section>
         )}
 
-        <WeeklyRoutinePanel trackFilter={studentTrack || undefined} />
+        <SectionErrorBoundary sectionName="Weekly Learning Routine">
+          <WeeklyRoutinePanel trackFilter={studentTrack || undefined} />
+        </SectionErrorBoundary>
 
         {/* Printable Certificate Preview */}
         {certificateCourse && (
@@ -504,10 +521,12 @@ export const StudentPortalPage: React.FC = () => {
               </p>
             </div>
 
-            <TuitionPackagesPanel
-              courses={visibleCourses}
-              onPaymentComplete={(payment) => setMyPayments((prev) => [payment, ...prev])}
-            />
+            <SectionErrorBoundary sectionName="Monthly Tuition Packages">
+              <TuitionPackagesPanel
+                courses={visibleCourses}
+                onPaymentComplete={(payment) => setMyPayments((prev) => [payment, ...prev])}
+              />
+            </SectionErrorBoundary>
 
             {myPayments.length > 0 && (
               <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-3">
@@ -627,7 +646,7 @@ export const StudentPortalPage: React.FC = () => {
             </Link>
           </div>
 
-          {enrollments.length === 0 ? (
+          {safeEnrollments.length === 0 ? (
             <div className="bg-white rounded-xl border border-brand-navy/10 p-10 text-center">
               <p className="text-sm text-brand-navy/70 mb-4">
                 You have not enrolled in any unlocked courses yet. Select an online monthly tuition plan above or explore
@@ -642,11 +661,12 @@ export const StudentPortalPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {enrollments.map((enr) => {
+              {safeEnrollments.map((enr) => {
                 const c = courseMap.get(enr.courseId);
                 if (!c) return null;
-                const total = c.modules.reduce((acc, m) => acc + m.lessons.length, 0);
-                const done = enr.completedLessonIds.length;
+                const modules = Array.isArray(c.modules) ? c.modules : [];
+                const total = modules.reduce((acc, m) => acc + (Array.isArray(m?.lessons) ? m.lessons.length : 0), 0);
+                const done = Array.isArray(enr.completedLessonIds) ? enr.completedLessonIds.length : 0;
                 const pct = total > 0 ? Math.round((done / total) * 100) : 0;
 
                 return (
@@ -773,8 +793,12 @@ export const StudentPortalPage: React.FC = () => {
 
         {/* Community Birthdays & Personal Birthday Privacy Controls */}
         <div className="space-y-6 no-print">
-          <UpcomingBirthdaysSection feed={birthdayFeed} compact />
-          <BirthdayProfileCard onUpdated={loadBirthdayFeed} />
+          <SectionErrorBoundary sectionName="Upcoming Birthdays" silent>
+            <UpcomingBirthdaysSection feed={birthdayFeed} compact />
+          </SectionErrorBoundary>
+          <SectionErrorBoundary sectionName="Birthday Preferences">
+            <BirthdayProfileCard onUpdated={loadBirthdayFeed} />
+          </SectionErrorBoundary>
         </div>
       </div>
     </div>

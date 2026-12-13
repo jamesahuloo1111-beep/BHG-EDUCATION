@@ -640,10 +640,104 @@ function normalizeParsedDb(
       }))
     : [];
 
+  const normalizedUsers = Array.isArray(parsed.users)
+    ? parsed.users
+        .filter((u): u is LmsDatabase['users'][number] => Boolean(u && typeof u === 'object' && typeof u.id === 'string'))
+        .map((u) => ({
+          ...u,
+          name: typeof u.name === 'string' ? u.name : 'B.H.G Member',
+          email: typeof u.email === 'string' ? u.email : '',
+          gradeLevel: typeof u.gradeLevel === 'string' ? u.gradeLevel : '',
+          grantedCourseIds: Array.isArray(u.grantedCourseIds) ? u.grantedCourseIds.filter((id): id is string => typeof id === 'string') : [],
+          subjectAccess:
+            u.subjectAccess && typeof u.subjectAccess === 'object' && !Array.isArray(u.subjectAccess)
+              ? u.subjectAccess
+              : {},
+          assignedSubjects: Array.isArray(u.assignedSubjects) ? u.assignedSubjects : undefined,
+        }))
+    : [];
+
+  const normalizedCourses = mergeCoursesWithSeeds(rawCourses).map((c) => ({
+    ...c,
+    outcomes: Array.isArray(c.outcomes) ? c.outcomes : [],
+    modules: Array.isArray(c.modules)
+      ? c.modules.map((m) => ({
+          ...m,
+          lessons: Array.isArray(m.lessons)
+            ? m.lessons.map((l) => ({
+                ...l,
+                contentMarkdown: Array.isArray(l.contentMarkdown)
+                  ? l.contentMarkdown
+                  : typeof l.contentMarkdown === 'string'
+                    ? [l.contentMarkdown]
+                    : [],
+                quizQuestions: Array.isArray(l.quizQuestions) ? l.quizQuestions : undefined,
+              }))
+            : [],
+        }))
+      : [],
+  }));
+
+  const normalizedEnrollments = Array.isArray(parsed.enrollments)
+    ? parsed.enrollments
+        .filter((e): e is LmsDatabase['enrollments'][number] => Boolean(e && typeof e === 'object' && typeof e.id === 'string'))
+        .map((e) => ({
+          ...e,
+          completedLessonIds: Array.isArray(e.completedLessonIds) ? e.completedLessonIds : [],
+          quizScores: e.quizScores && typeof e.quizScores === 'object' ? e.quizScores : {},
+          notesByLesson: e.notesByLesson && typeof e.notesByLesson === 'object' ? e.notesByLesson : {},
+        }))
+    : [];
+
+  const normalizedPayments = Array.isArray(parsed.payments)
+    ? parsed.payments
+        .filter((p): p is LmsDatabase['payments'][number] => Boolean(p && typeof p === 'object' && typeof p.id === 'string'))
+        .map((p) => ({
+          ...p,
+          selectedElectives: Array.isArray(p.selectedElectives) ? p.selectedElectives : [],
+          courseIds: Array.isArray(p.courseIds) ? p.courseIds : [],
+        }))
+    : [];
+
+  const normalizedTeacherApps = Array.isArray(parsed.teacherApplications)
+    ? parsed.teacherApplications
+        .filter((a): a is LmsDatabase['teacherApplications'][number] => Boolean(a && typeof a === 'object' && typeof a.id === 'string'))
+        .map((a) => ({
+          ...a,
+          fullName: typeof a.fullName === 'string' ? a.fullName : 'Applicant',
+          email: typeof a.email === 'string' ? a.email : '',
+          phone: typeof a.phone === 'string' ? a.phone : '',
+          educationalLevels: Array.isArray(a.educationalLevels) ? a.educationalLevels : [],
+          subjectsTaught: Array.isArray(a.subjectsTaught) ? a.subjectsTaught : [],
+          documents: Array.isArray(a.documents) ? a.documents : [],
+        }))
+    : [];
+
+  const normalizedOnlineExams = Array.isArray(parsed.onlineExams)
+    ? parsed.onlineExams
+        .filter((e): e is LmsDatabase['onlineExams'][number] => Boolean(e && typeof e === 'object' && typeof e.id === 'string'))
+        .map((e) => ({
+          ...e,
+          assignedClasses: Array.isArray(e.assignedClasses) ? e.assignedClasses : [],
+          assignedStudentIds: Array.isArray(e.assignedStudentIds) ? e.assignedStudentIds : [],
+          questions: Array.isArray(e.questions) ? e.questions : [],
+        }))
+    : [];
+
+  const normalizedExamAttempts = Array.isArray(parsed.examAttempts)
+    ? parsed.examAttempts
+        .filter((a): a is LmsDatabase['examAttempts'][number] => Boolean(a && typeof a === 'object' && typeof a.id === 'string'))
+        .map((a) => ({
+          ...a,
+          answers: a.answers && typeof a.answers === 'object' ? a.answers : {},
+          violations: Array.isArray(a.violations) ? a.violations : [],
+        }))
+    : [];
+
   return {
-    users: Array.isArray(parsed.users) ? parsed.users : [],
-    courses: mergeCoursesWithSeeds(rawCourses),
-    enrollments: Array.isArray(parsed.enrollments) ? parsed.enrollments : [],
+    users: normalizedUsers,
+    courses: normalizedCourses,
+    enrollments: normalizedEnrollments,
     assignments: Array.isArray(parsed.assignments) ? parsed.assignments : [],
     discussions: Array.isArray(parsed.discussions) ? parsed.discussions : [],
     liveSessions:
@@ -653,21 +747,21 @@ function normalizeParsedDb(
     liveMessages: Array.isArray(parsed.liveMessages) ? parsed.liveMessages : SEED_LIVE_MESSAGES,
     admissions: Array.isArray(parsed.admissions) ? parsed.admissions : [],
     examDates: Array.isArray(parsed.examDates) ? parsed.examDates : SEED_EXAM_DATES,
-    payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    payments: normalizedPayments,
     routineSlots,
     virtualClassrooms: existingClassrooms,
     classroomAttendance: Array.isArray(parsed.classroomAttendance) ? parsed.classroomAttendance : [],
     classroomMaterials: Array.isArray(parsed.classroomMaterials) ? parsed.classroomMaterials : [],
     classroomMessages: Array.isArray(parsed.classroomMessages) ? parsed.classroomMessages : [],
     reminders: sanitizedReminders,
-    teacherApplications: Array.isArray(parsed.teacherApplications) ? parsed.teacherApplications : [],
+    teacherApplications: normalizedTeacherApps,
     studentDocuments: Array.isArray(parsed.studentDocuments) ? parsed.studentDocuments : [],
     passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
     adminNotifications: Array.isArray(parsed.adminNotifications) ? parsed.adminNotifications : [],
     adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],
     adminConfig: parsed.adminConfig && typeof parsed.adminConfig === 'object' ? parsed.adminConfig : {},
-    onlineExams: Array.isArray(parsed.onlineExams) ? parsed.onlineExams : [],
-    examAttempts: Array.isArray(parsed.examAttempts) ? parsed.examAttempts : [],
+    onlineExams: normalizedOnlineExams,
+    examAttempts: normalizedExamAttempts,
     examNotifications: Array.isArray(parsed.examNotifications) ? parsed.examNotifications : [],
     examMediaAssets: Array.isArray(parsed.examMediaAssets) ? parsed.examMediaAssets : [],
     birthdayWishes: Array.isArray(parsed.birthdayWishes) ? parsed.birthdayWishes : [],

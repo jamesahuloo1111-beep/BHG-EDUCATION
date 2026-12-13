@@ -46,9 +46,10 @@ export const ExamCountdownWidget: React.FC<Props> = ({ trackFilter, compact = fa
       .getExamDates(trackFilter)
       .then((res) => {
         if (!active) return;
-        setExamDates(res.examDates);
-        const nextUpcoming = res.examDates.find((e) => new Date(e.examDate).getTime() > Date.now());
-        setSelectedId(nextUpcoming?.id || res.examDates[0]?.id || '');
+        const list = Array.isArray(res?.examDates) ? res.examDates : [];
+        setExamDates(list);
+        const nextUpcoming = list.find((e) => new Date(e.examDate).getTime() > Date.now());
+        setSelectedId(nextUpcoming?.id || list[0]?.id || '');
       })
       .catch(() => {
         if (active) setExamDates([]);

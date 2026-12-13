@@ -25,6 +25,7 @@ import type {
 interface TeacherMorningClassPromptSectionProps {
   teacherName?: string;
   compact?: boolean;
+  isAdmin?: boolean;
 }
 
 function formatCountdown(startIso: string, nowMs: number): { label: string; isLive: boolean; isSoon: boolean } {
@@ -97,6 +98,7 @@ function getWhatsappStatusBadge(prompt: TeacherClassPromptRecord): {
 export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromptSectionProps> = ({
   teacherName,
   compact = false,
+  isAdmin = false,
 }) => {
   const [data, setData] = useState<TeacherMorningPromptsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -120,10 +122,12 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
     try {
       const res = await api.getTeacherClassPrompts();
       setData(res);
-      setWhatsappPhone(res.preferences.whatsappPhone || '');
-      setWhatsappEnabled(res.preferences.whatsappEnabled);
-      setPortalPromptEnabled(res.preferences.portalPromptEnabled);
-      if (!res.preferences.whatsappPhone) {
+      if (res?.preferences) {
+        setWhatsappPhone(res.preferences.whatsappPhone || '');
+        setWhatsappEnabled(Boolean(res.preferences.whatsappEnabled));
+        setPortalPromptEnabled(res.preferences.portalPromptEnabled !== false);
+      }
+      if (!isAdmin && !res?.preferences?.whatsappPhone) {
         setShowSettings(true);
       }
       setError('');
@@ -135,7 +139,7 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void loadPrompts(false);
@@ -149,8 +153,12 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
   const activePrompts = useMemo(() => {
     if (!data) return [];
     const byId = new Map<string, TeacherClassPromptRecord>();
-    for (const p of [...data.todayPrompts, ...data.upcoming12hPrompts]) {
-      byId.set(p.id, p);
+    const combined = [
+      ...(Array.isArray(data.todayPrompts) ? data.todayPrompts : []),
+      ...(Array.isArray(data.upcoming12hPrompts) ? data.upcoming12hPrompts : []),
+    ];
+    for (const p of combined) {
+      if (p?.id) byId.set(p.id, p);
     }
     return Array.from(byId.values()).sort(
       (a, b) => new Date(a.classStartIso).getTime() - new Date(b.classStartIso).getTime()
@@ -230,6 +238,28 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
   const hasActiveClasses = activePrompts.length > 0;
   const greetingName = teacherName || 'Teacher';
 
+  if (!isAdmin && data.preferences?.portalPromptEnabled === false && !showSettings) {
+    return (
+      <section className="bg-white rounded-xl border border-brand-navy/10 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 text-xs text-brand-navy/75">
+          <Sunrise className="w-4 h-4 text-brand-gold shrink-0" />
+          <span>
+            Morning on-page class prompts are paused
+            {hasActiveClasses ? ` (${activePrompts.length} scheduled class${activePrompts.length === 1 ? '' : 'es'} active today/12h)` : ''}.
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowSettings(true)}
+          className="inline-flex items-center gap-1.5 border border-brand-navy/20 hover:border-brand-navy text-brand-navy px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors"
+        >
+          <Settings2 className="w-3.5 h-3.5" />
+          Manage WhatsApp &amp; Prompt Settings
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label="Morning Class Prompts and 12-Hour WhatsApp Alerts"
@@ -305,18 +335,32 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-          <button
-            type="button"
-            onClick={() => setShowSettings((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-              hasActiveClasses
-                ? 'bg-brand-gold hover:bg-brand-gold-light text-brand-navy'
-                : 'bg-brand-navy hover:bg-brand-gold text-white'
-            }`}
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            WhatsApp Settings
-          </button>
+          {isAdmin ? (
+            <Link
+              to="/admin?tab=routine"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                hasActiveClasses
+                  ? 'bg-brand-gold hover:bg-brand-gold-light text-brand-navy'
+                  : 'bg-brand-navy hover:bg-brand-gold text-white'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Admin Dispatch Monitor
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowSettings((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                hasActiveClasses
+                  ? 'bg-brand-gold hover:bg-brand-gold-light text-brand-navy'
+                  : 'bg-brand-navy hover:bg-brand-gold text-white'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              WhatsApp Settings
+            </button>
+          )}
         </div>
       </div>
 
@@ -335,7 +379,7 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
         )}
 
         {/* Missing WhatsApp Number Nudge */}
-        {!data.preferences.whatsappPhone && (
+        {!isAdmin && !data.preferences.whatsappPhone && (
           <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <MessageCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -533,7 +577,7 @@ export const TeacherMorningClassPromptSection: React.FC<TeacherMorningClassPromp
         )}
 
         {/* Inline WhatsApp & Morning Alert Preferences */}
-        {showSettings && (
+        {!isAdmin && showSettings && (
           <form
             onSubmit={handleSavePreferences}
             className="rounded-xl border border-brand-navy/15 bg-brand-offwhite p-4 sm:p-5 space-y-4"

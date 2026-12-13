@@ -69,6 +69,8 @@ import type {
   VirtualClassroom,
 } from '../types/lms';
 
+import { reportClientError } from './errorReporting';
+
 let memoryToken: string | null = null;
 let unauthorizedHandler: ((url: string, message: string) => void) | null = null;
 
@@ -106,6 +108,7 @@ export class ApiRequestError extends Error {
 }
 
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && options.body) {
     headers.set('Content-Type', 'application/json');
@@ -115,11 +118,24 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
 
-  const res = await fetch(url, {
-    ...options,
-    credentials: 'include',
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...options,
+      credentials: 'include',
+      headers,
+    });
+  } catch (networkErr) {
+    const msg = networkErr instanceof Error ? networkErr.message : 'Network connection failed';
+    reportClientError({
+      origin: 'network',
+      component: 'apiFetch',
+      operation: method,
+      endpoint: url,
+      message: msg,
+    });
+    throw new Error('Unable to reach the B.H.G server. Please check your internet connection and try again.');
+  }
 
   const rawText = await res.text();
   let data: Record<string, unknown> = {};
@@ -138,12 +154,30 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
     const code = typeof data?.code === 'string' ? data.code : undefined;
+    if (res.status >= 500 || (res.status === 404 && url.startsWith('/api/'))) {
+      reportClientError({
+        origin: 'backend',
+        component: 'apiFetch',
+        operation: method,
+        endpoint: url,
+        statusCode: res.status,
+        message,
+      });
+    }
     if (res.status === 401 && unauthorizedHandler && !AUTH_CREDENTIAL_ENDPOINTS.some((ep) => url.startsWith(ep))) {
       unauthorizedHandler(url, message);
     }
     throw new ApiRequestError(message, res.status, code);
   }
   if (rawText && !parsedOk) {
+    reportClientError({
+      origin: 'backend',
+      component: 'apiFetch',
+      operation: method,
+      endpoint: url,
+      statusCode: res.status,
+      message: 'Server returned non-JSON response payload for API endpoint.',
+    });
     throw new Error('Server returned an unexpected response format. Please refresh and try again.');
   }
   return data as T;

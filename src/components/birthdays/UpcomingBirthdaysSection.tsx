@@ -34,11 +34,11 @@ export const UpcomingBirthdaysSection: React.FC<UpcomingBirthdaysSectionProps> =
 
   const feed = externalFeed !== undefined ? externalFeed : internalFeed;
 
-  if (!feed || !feed.settings.enabled) {
+  if (!feed || !feed.settings?.enabled) {
     return null;
   }
 
-  const upcoming = feed.upcomingBirthdays || [];
+  const upcoming = Array.isArray(feed.upcomingBirthdays) ? feed.upcomingBirthdays : [];
   if (hideWhenEmpty && upcoming.length === 0) {
     return null;
   }

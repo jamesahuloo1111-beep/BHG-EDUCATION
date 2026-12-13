@@ -28,7 +28,7 @@ const LiveKitStage = lazy(() =>
   import('../components/LiveKitStage').then((m) => ({ default: m.LiveKitStage }))
 );
 import { api } from '../lib/api';
-import { formatGhanaDateTime } from '../lib/time';
+import { formatGhanaDateTime, getTodayGhanaDate } from '../lib/time';
 import type {
   ClassroomChatMessage,
   ClassroomJoinMode,
@@ -47,10 +47,6 @@ const MEETING_PURPOSES = [
   '1-on-1 Consultation',
   'Parent & Guardian Conference',
 ] as const;
-
-function getTodayGhanaDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function getDefaultGhanaTime(): string {
   const next = new Date(Date.now() + 30 * 60 * 1000);
@@ -250,17 +246,17 @@ export const MeetingsPage: React.FC = () => {
       activeMeeting &&
       (user.role === 'admin' ||
         activeMeeting.createdByUserId === user.id ||
-        activeMeeting.assignedTeacherIds.includes(user.id))
+        (Array.isArray(activeMeeting.assignedTeacherIds) && activeMeeting.assignedTeacherIds.includes(user.id)))
   );
 
   const filteredDirectory = useMemo(() => {
     const q = directorySearch.trim().toLowerCase();
-    return directory.filter((p) => {
+    return (Array.isArray(directory) ? directory : []).filter((p) => {
       if (roleFilter !== 'all' && p.role !== roleFilter) return false;
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
-        p.gradeLevel.toLowerCase().includes(q) ||
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.gradeLevel || '').toLowerCase().includes(q) ||
         (p.subjectSpecialization || '').toLowerCase().includes(q) ||
         roleLabel(p.role).toLowerCase().includes(q)
       );

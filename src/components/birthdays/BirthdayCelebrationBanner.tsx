@@ -295,12 +295,12 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
     [celebrants, activeIndex]
   );
 
-  if (!feed || !feed.settings.enabled || !activeCelebrant) {
+  if (!feed || !feed.settings?.enabled || !activeCelebrant) {
     return null;
   }
 
-  const theme = getBannerTheme(feed.settings.bannerStyle);
-  const animationsActive = feed.settings.animationsEnabled && !animationsPausedLocally;
+  const theme = getBannerTheme(feed.settings.bannerStyle || 'royal_gold');
+  const animationsActive = Boolean(feed.settings.animationsEnabled) && !animationsPausedLocally;
   const isWarmLight = feed.settings.bannerStyle === 'warm_sunrise';
 
   const handleToggleMusic = () => {
@@ -366,7 +366,8 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
   };
 
   const showPhoto = Boolean(activeCelebrant.avatarUrl && !brokenAvatarIds[activeCelebrant.userId]);
-  const firstNameUpper = activeCelebrant.firstName.toUpperCase();
+  const firstNameUpper = String(activeCelebrant.firstName || activeCelebrant.fullName || 'Celebrant').toUpperCase();
+  const approvedWishes = Array.isArray(activeCelebrant.approvedWishes) ? activeCelebrant.approvedWishes : [];
 
   return (
     <section
@@ -648,10 +649,10 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
               >
                 <Heart className="w-4 h-4 text-[#FB7185]" />
                 <span>
-                  Community Birthday Wishes ({activeCelebrant.approvedWishes.length})
+                  Community Birthday Wishes ({approvedWishes.length})
                 </span>
               </button>
-              {activeCelebrant.approvedWishes.length > 0 && (
+              {approvedWishes.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setWishesExpanded((v) => !v)}
@@ -664,14 +665,14 @@ export const BirthdayCelebrationBanner: React.FC<BirthdayCelebrationBannerProps>
 
             {wishesExpanded && (
               <>
-                {activeCelebrant.approvedWishes.length === 0 ? (
+                {approvedWishes.length === 0 ? (
                   <p className="text-xs opacity-80">
-                    Be the first in the B.H.G community to send {activeCelebrant.firstName} a warm
+                    Be the first in the B.H.G community to send {activeCelebrant.firstName || 'our celebrant'} a warm
                     birthday wish today!
                   </p>
                 ) : (
                   <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-64 overflow-y-auto pr-1">
-                    {activeCelebrant.approvedWishes.map((wish) => {
+                    {approvedWishes.map((wish) => {
                       const canDelete =
                         Boolean(user) &&
                         (user!.role === 'admin' || user!.id === wish.senderUserId);

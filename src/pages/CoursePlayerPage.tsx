@@ -76,10 +76,11 @@ export const CoursePlayerPage: React.FC = () => {
       .then((res) => {
         if (!active) return;
         setCourse(res.course);
-        const firstLesson = res.course.modules[0]?.lessons[0];
+        const modules = Array.isArray(res?.course?.modules) ? res.course.modules : [];
+        const firstLesson = modules[0]?.lessons?.[0];
         if (firstLesson) {
           setActiveLessonId((prev) => {
-            const existsInCourse = res.course.modules.some((m) => m.lessons.some((l) => l.id === prev));
+            const existsInCourse = modules.some((m) => Array.isArray(m?.lessons) && m.lessons.some((l) => l.id === prev));
             return existsInCourse ? prev : firstLesson.id;
           });
         }
@@ -99,12 +100,15 @@ export const CoursePlayerPage: React.FC = () => {
     if (!user) return;
     api
       .getAssignments()
-      .then((res) => setAssignments(res.assignments))
+      .then((res) => setAssignments(Array.isArray(res?.assignments) ? res.assignments : []))
       .catch(() => {});
   }, [user]);
 
-  const enrollment = enrollments.find((e) => e.courseId === courseId);
-  const allLessons: Lesson[] = course ? course.modules.flatMap((m) => m.lessons) : [];
+  const enrollment = (Array.isArray(enrollments) ? enrollments : []).find((e) => e.courseId === courseId);
+  const allLessons: Lesson[] =
+    course && Array.isArray(course.modules)
+      ? course.modules.flatMap((m) => (Array.isArray(m?.lessons) ? m.lessons : []))
+      : [];
   const activeLesson = allLessons.find((l) => l.id === activeLessonId) || allLessons[0] || null;
   const savedLessonNote = activeLesson ? enrollment?.notesByLesson?.[activeLesson.id] || '' : '';
   const existingLessonAssignmentText =
@@ -130,7 +134,7 @@ export const CoursePlayerPage: React.FC = () => {
 
     api
       .getDiscussions(courseId, activeLesson.id)
-      .then((res) => setDiscussions(res.discussions))
+      .then((res) => setDiscussions(Array.isArray(res?.discussions) ? res.discussions : []))
       .catch(() => setDiscussions([]));
   }, [courseId, activeLesson?.id, activeLesson?.isLocked, user?.id]);
 
@@ -207,9 +211,10 @@ export const CoursePlayerPage: React.FC = () => {
     );
   }
 
-  const completedCount = enrollment?.completedLessonIds.length || 0;
+  const completedIds = Array.isArray(enrollment?.completedLessonIds) ? enrollment.completedLessonIds : [];
+  const completedCount = completedIds.length;
   const progressPct = allLessons.length > 0 ? Math.round((completedCount / allLessons.length) * 100) : 0;
-  const isLessonComplete = Boolean(enrollment?.completedLessonIds.includes(activeLesson.id));
+  const isLessonComplete = completedIds.includes(activeLesson.id);
   const activeAssignment = assignments.find((a) => a.courseId === course.id && a.lessonId === activeLesson.id);
   const previousQuizSummary = enrollment?.quizScores?.[activeLesson.id];
 
@@ -365,13 +370,13 @@ export const CoursePlayerPage: React.FC = () => {
             </div>
 
             <div className="divide-y divide-brand-navy/10 max-h-[640px] overflow-y-auto">
-              {course.modules.map((mod) => (
+              {(Array.isArray(course.modules) ? course.modules : []).map((mod) => (
                 <div key={mod.id} className="p-4 space-y-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-brand-navy/70 px-2">{mod.title}</h3>
                   <div className="space-y-1">
-                    {mod.lessons.map((les) => {
+                    {(Array.isArray(mod.lessons) ? mod.lessons : []).map((les) => {
                       const active = les.id === activeLesson.id;
-                      const done = enrollment?.completedLessonIds.includes(les.id);
+                      const done = completedIds.includes(les.id);
                       const Icon =
                         les.type === 'quiz'
                           ? HelpCircle
@@ -608,7 +613,7 @@ export const CoursePlayerPage: React.FC = () => {
 
               {/* Core Lesson Content */}
               <div className="space-y-4 text-brand-navy/80 text-sm md:text-base leading-relaxed">
-                {activeLesson.contentMarkdown.map((para, i) => (
+                {(Array.isArray(activeLesson.contentMarkdown) ? activeLesson.contentMarkdown : []).map((para, i) => (
                   <p key={i}>{para}</p>
                 ))}
               </div>

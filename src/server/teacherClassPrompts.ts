@@ -7,7 +7,6 @@ import type {
   Course,
   LevelTrack,
   PublicUser,
-  RoutineDay,
   TeacherClassPromptPreferences,
   TeacherClassPromptRecord,
   TeacherClassPromptSource,
@@ -17,15 +16,6 @@ import type {
 
 export const TEACHER_PROMPT_TIME_ZONE = 'Africa/Accra' as const;
 export const DEFAULT_TEACHER_PROMPT_LEAD_HOURS = 12;
-
-const WEEKDAYS_ORDERED: RoutineDay[] = [
-  'Monday',
-  'Tuesday',
-  'Wednesday',
-  'Thursday',
-  'Friday',
-  'Saturday',
-];
 
 const WEEKDAY_INDEX: Record<string, number> = {
   sunday: 0,
@@ -374,7 +364,7 @@ function collectTeacherUpcomingClasses(
     if (cls.status === 'ended' || cls.sessionKind === 'meeting' || cls.sessionKind === 'group_call') continue;
     const isMine =
       cls.createdByUserId === teacherId ||
-      cls.assignedTeacherIds.includes(teacherId) ||
+      (Array.isArray(cls.assignedTeacherIds) && cls.assignedTeacherIds.includes(teacherId)) ||
       isSubjectAssignedToTeacher(
         teacherUser,
         { courseId: cls.courseId, subjectName: cls.subjectName, level: cls.level },
@@ -504,6 +494,7 @@ function collectTeacherUpcomingClasses(
 }
 
 function buildTeacherWhatsappReminderMessage(params: {
+  greeting: GhanaNowInfo['greeting'];
   teacherName: string;
   subjectName: string;
   className?: string;
@@ -517,7 +508,7 @@ function buildTeacherWhatsappReminderMessage(params: {
   const dayPhrase = params.isToday ? 'today' : `on ${params.occurrenceDate}`;
   const classLabel = params.className && params.className !== params.level ? `${params.className} (${params.level})` : params.level;
   return [
-    `Good morning ${params.teacherName},`,
+    `${params.greeting} ${params.teacherName},`,
     `B.H.G Education Consult 12-Hour Class Reminder:`,
     `You have a scheduled class ${dayPhrase}:`,
     `• Subject: ${params.subjectName}`,
@@ -603,6 +594,7 @@ export function registerTeacherClassPromptRoutes(
       const verifiedTeachers = db.users.filter(
         (u) => u.role === 'instructor' && u.teacherStatus === 'Verified' && !u.isSuspended
       );
+      const activeDedupKeys = new Set<string>();
 
       for (const teacher of verifiedTeachers) {
         const pubTeacher = enrichPublicUser(teacher, db.courses);
@@ -624,9 +616,11 @@ export function registerTeacherClassPromptRoutes(
           if (!isTodayGhana && !isWithin12Hours) continue;
 
           const dedupKey = `${teacher.id}::${occ.sourceType}::${occ.sourceId}::${occ.occurrenceDate}`;
+          activeDedupKeys.add(dedupKey);
           const triggerAtIso = new Date(triggerMs).toISOString();
           const portalUrl = `${baseUrl}${occ.joinPath.startsWith('/') ? occ.joinPath : '/teacher'}`;
           const message = buildTeacherWhatsappReminderMessage({
+            greeting: ghanaNow.greeting,
             teacherName: teacher.name,
             subjectName: occ.subjectName,
             className: occ.className,
@@ -750,6 +744,20 @@ export function registerTeacherClassPromptRoutes(
         }
       }
 
+      // Remove stale prompts for cancelled/deleted/ended classes or suspended teachers
+      const beforeStalePrune = db.teacherClassPrompts.length;
+      db.teacherClassPrompts = db.teacherClassPrompts.filter((p) => {
+        const startMs = new Date(p.classStartIso).getTime();
+        // Keep historical sent logs for past classes (<48h old), but prune upcoming prompts whose class no longer exists
+        if (Number.isFinite(startMs) && startMs < nowMs - 2 * 60 * 60 * 1000) {
+          return true;
+        }
+        return activeDedupKeys.has(p.dedupKey);
+      });
+      if (db.teacherClassPrompts.length !== beforeStalePrune) {
+        changed = true;
+      }
+
       if (changed) {
         saveDb(db);
       }
@@ -860,6 +868,12 @@ export function registerTeacherClassPromptRoutes(
     async (req: TeacherClassPromptAuthRequest, res) => {
       const db = getDb();
       const session = req.authUser!;
+      if (session.role === 'admin') {
+        res.status(400).json({
+          error: 'Personal WhatsApp alert preferences are configured per teacher account. Use the Admin Weekly Routine dispatch monitor to oversee all teachers.',
+        });
+        return;
+      }
       const user = db.users.find((u) => u.id === session.userId);
       if (!user) {
         res.status(404).json({ error: 'Teacher account not found.' });

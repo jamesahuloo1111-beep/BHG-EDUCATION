@@ -1,18 +1,52 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter as Router, Link, Route, Routes } from 'react-router-dom';
-import { AppErrorBoundary } from './components/ErrorBoundary';
+import { BrowserRouter as Router, Link, Route, Routes, useLocation } from 'react-router-dom';
+import { AppErrorBoundary, SectionErrorBoundary } from './components/ErrorBoundary';
 import { IncomingCallBanner } from './components/IncomingCallBanner';
 import { Footer, Navbar, ScrollToTop } from './components/Layout';
 import { SeoManager } from './components/SeoManager';
 import { AuthProvider } from './context/AuthContext';
 import { FirebaseProvider } from './context/FirebaseContext';
+import { attemptChunkReloadOnce, isChunkLoadError, reportClientError } from './lib/errorReporting';
 import { HomePage } from './pages/HomePage';
 
 function lazyNamed<T extends Record<string, React.ComponentType<unknown>>, K extends keyof T>(
   loader: () => Promise<T>,
   exportName: K
 ) {
-  return lazy(() => loader().then((mod) => ({ default: mod[exportName] })));
+  return lazy(async () => {
+    try {
+      const mod = await loader();
+      const Component = mod?.[exportName];
+      if (!Component) {
+        throw new Error(`Module export "${String(exportName)}" was unavailable.`);
+      }
+      return { default: Component };
+    } catch (firstErr) {
+      // Retry once after a short delay to absorb transient network/CDN hiccups
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      try {
+        const mod = await loader();
+        const Component = mod?.[exportName];
+        if (!Component) {
+          throw new Error(`Module export "${String(exportName)}" was unavailable.`);
+        }
+        return { default: Component };
+      } catch (retryErr) {
+        const chunkErr = isChunkLoadError(retryErr) || isChunkLoadError(firstErr);
+        reportClientError({
+          origin: chunkErr ? 'chunk_load' : 'frontend',
+          component: String(exportName),
+          operation: 'lazy.import',
+          message: retryErr instanceof Error ? retryErr.message : String(retryErr || 'Failed to load page module'),
+        });
+        if (chunkErr && attemptChunkReloadOnce()) {
+          // Keep Suspense spinner active while the browser reloads to the latest build
+          return new Promise<never>(() => {});
+        }
+        throw retryErr;
+      }
+    }
+  });
 }
 
 const AdminConsolePage = lazyNamed(() => import('./pages/AdminConsolePage'), 'AdminConsolePage');
@@ -73,45 +107,60 @@ const NotFoundPage: React.FC = () => (
   </div>
 );
 
+const RoutedAppContent: React.FC = () => {
+  const location = useLocation();
+  const routeKey = `${location.pathname}${location.search}`;
+
+  return (
+    <>
+      <SeoManager />
+      <div className="min-h-screen selection:bg-brand-gold selection:text-white bg-brand-offwhite flex flex-col">
+        <ScrollToTop />
+        <Navbar />
+        <SectionErrorBoundary sectionName="Incoming Call Banner" silent resetKey={routeKey}>
+          <IncomingCallBanner />
+        </SectionErrorBoundary>
+        <main className="flex-grow">
+          <AppErrorBoundary resetKey={routeKey}>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/leadership" element={<LeadershipPage />} />
+                <Route path="/ceo/james-nii-trebi-ahuloo" element={<LeadershipPage />} />
+                <Route path="/courses" element={<CoursesPage />} />
+                <Route path="/packages" element={<PackagesPage />} />
+                <Route path="/courses/:courseId" element={<CourseDetailPage />} />
+                <Route path="/learn/:courseId" element={<CoursePlayerPage />} />
+                <Route path="/classroom" element={<LiveClassroomPage />} />
+                <Route path="/meetings" element={<MeetingsPage />} />
+                <Route path="/portal" element={<StudentPortalPage />} />
+                <Route path="/exams/:examId" element={<StudentExamRunnerPage />} />
+                <Route path="/admin" element={<AdminConsolePage />} />
+                <Route path="/teacher" element={<TeacherDashboardPage />} />
+                <Route path="/teacher/schedule" element={<TeacherSchedulePage />} />
+                <Route path="/become-a-teacher" element={<TeacherApplicationPage />} />
+                <Route path="/login" element={<LoginPage />} />
+                <Route path="/service/bece" element={<BECERegistrationPage />} />
+                <Route path="/service/home-tuition" element={<HomeTuitionPage />} />
+                <Route path="/service/online-tuition" element={<OnlineTuitionPage />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </Suspense>
+          </AppErrorBoundary>
+        </main>
+        <Footer />
+      </div>
+    </>
+  );
+};
+
 export default function App() {
   return (
-    <AppErrorBoundary>
+    <AppErrorBoundary sectionName="ApplicationRoot">
       <AuthProvider>
         <FirebaseProvider>
           <Router>
-            <SeoManager />
-            <div className="min-h-screen selection:bg-brand-gold selection:text-white bg-brand-offwhite flex flex-col">
-              <ScrollToTop />
-              <Navbar />
-              <IncomingCallBanner />
-              <main className="flex-grow">
-                <Suspense fallback={<RouteLoadingFallback />}>
-                  <Routes>
-                    <Route path="/" element={<HomePage />} />
-                    <Route path="/leadership" element={<LeadershipPage />} />
-                    <Route path="/ceo/james-nii-trebi-ahuloo" element={<LeadershipPage />} />
-                    <Route path="/courses" element={<CoursesPage />} />
-                    <Route path="/packages" element={<PackagesPage />} />
-                    <Route path="/courses/:courseId" element={<CourseDetailPage />} />
-                    <Route path="/learn/:courseId" element={<CoursePlayerPage />} />
-                    <Route path="/classroom" element={<LiveClassroomPage />} />
-                    <Route path="/meetings" element={<MeetingsPage />} />
-                    <Route path="/portal" element={<StudentPortalPage />} />
-                    <Route path="/exams/:examId" element={<StudentExamRunnerPage />} />
-                    <Route path="/admin" element={<AdminConsolePage />} />
-                    <Route path="/teacher" element={<TeacherDashboardPage />} />
-                    <Route path="/teacher/schedule" element={<TeacherSchedulePage />} />
-                    <Route path="/become-a-teacher" element={<TeacherApplicationPage />} />
-                    <Route path="/login" element={<LoginPage />} />
-                    <Route path="/service/bece" element={<BECERegistrationPage />} />
-                    <Route path="/service/home-tuition" element={<HomeTuitionPage />} />
-                    <Route path="/service/online-tuition" element={<OnlineTuitionPage />} />
-                    <Route path="*" element={<NotFoundPage />} />
-                  </Routes>
-                </Suspense>
-              </main>
-              <Footer />
-            </div>
+            <RoutedAppContent />
           </Router>
         </FirebaseProvider>
       </AuthProvider>

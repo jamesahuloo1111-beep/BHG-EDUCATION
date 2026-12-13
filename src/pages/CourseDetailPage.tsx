@@ -87,16 +87,17 @@ export const CourseDetailPage: React.FC = () => {
     );
   }
 
-  const enrollment = enrollments.find((e) => e.courseId === course.id);
+  const enrollment = (Array.isArray(enrollments) ? enrollments : []).find((e) => e.courseId === course.id);
   const isStaff = user?.role === 'admin' || user?.role === 'instructor';
   const hasSubjectAccess = isStaff || (user?.grantedCourseIds?.includes(course.id) ?? false);
   const accessRecord = user?.subjectAccess?.[course.id];
   const isPending = Boolean(user && !hasSubjectAccess && accessRecord?.status === 'pending');
 
-  const totalLessons = course.modules.reduce((acc, m) => acc + m.lessons.length, 0);
-  const totalMinutes = course.modules
-    .flatMap((m) => m.lessons)
-    .reduce((acc, l) => acc + l.durationMinutes, 0);
+  const safeModules = Array.isArray(course.modules) ? course.modules : [];
+  const totalLessons = safeModules.reduce((acc, m) => acc + (Array.isArray(m?.lessons) ? m.lessons.length : 0), 0);
+  const totalMinutes = safeModules
+    .flatMap((m) => (Array.isArray(m?.lessons) ? m.lessons : []))
+    .reduce((acc, l) => acc + (Number(l?.durationMinutes) || 0), 0);
 
   const handleEnroll = async () => {
     if (!user) {
@@ -223,9 +224,11 @@ export const CourseDetailPage: React.FC = () => {
                     <p className="text-xs text-brand-navy/65 mt-0.5">{mod.description}</p>
                   </div>
                   <ul className="divide-y divide-brand-navy/10">
-                    {mod.lessons.map((les) => {
+                    {(Array.isArray(mod.lessons) ? mod.lessons : []).map((les) => {
                       const Icon = lessonIcon(les.type);
-                      const completed = enrollment?.completedLessonIds.includes(les.id);
+                      const completed = Array.isArray(enrollment?.completedLessonIds)
+                        ? enrollment.completedLessonIds.includes(les.id)
+                        : false;
                       return (
                         <li key={les.id} className="px-6 py-3.5 flex items-center justify-between gap-4 text-sm">
                           <div className="flex items-center gap-3 min-w-0">
@@ -320,7 +323,7 @@ export const CourseDetailPage: React.FC = () => {
                 <Award className="w-5 h-5 text-brand-gold" /> What You Will Master
               </h3>
               <ul className="space-y-3">
-                {course.outcomes.map((outcome, idx) => (
+                {(Array.isArray(course.outcomes) ? course.outcomes : []).map((outcome, idx) => (
                   <li key={idx} className="flex items-start gap-3 text-sm text-brand-navy/80">
                     <CheckCircle2 className="w-4 h-4 text-brand-gold shrink-0 mt-0.5" />
                     <span>{outcome}</span>
@@ -335,7 +338,9 @@ export const CourseDetailPage: React.FC = () => {
                   Free Preview · {previewLesson.title}
                 </p>
                 <p className="text-sm text-white/80 leading-relaxed">{previewLesson.summary}</p>
-                {previewLesson.contentMarkdown.slice(0, 2).map((para, i) => (
+                {(Array.isArray(previewLesson.contentMarkdown) ? previewLesson.contentMarkdown : [])
+                  .slice(0, 2)
+                  .map((para, i) => (
                   <p key={i} className="text-sm text-white/70 leading-relaxed">
                     {para}
                   </p>
