@@ -2724,7 +2724,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       subjectCount: safeSubjectCount,
       subjects: Array.isArray(req.body?.subjects)
         ? req.body.subjects.slice(0, 15).map((s: unknown) => sanitizeText(s, 60)).filter(Boolean)
-        : undefined,
+        : [],
       notes: sanitizeText(req.body?.notes, 1000) || undefined,
       status: 'pending_review',
       createdAt: new Date().toISOString(),

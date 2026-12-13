@@ -266,10 +266,17 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
     }
   };
 
+  const safeDocuments = Array.isArray(app.documents) ? app.documents : [];
+  const safeLevels = Array.isArray(app.educationalLevels) ? app.educationalLevels : [];
+  const safeClasses = Array.isArray(app.classesTaught) ? app.classesTaught : [];
+  const safeGroupedCatalog = Array.isArray(groupedCatalog) ? groupedCatalog : [];
+
   const classesLabel =
-    app.classesTaught && app.classesTaught.length > 0
-      ? app.classesTaught.join(', ')
-      : app.educationalLevels.join(', ');
+    safeClasses.length > 0
+      ? safeClasses.join(', ')
+      : safeLevels.length > 0
+        ? safeLevels.join(', ')
+        : 'Not specified';
 
   return (
     <div className="rounded-xl border border-brand-navy/15 bg-white overflow-hidden shadow-xs">
@@ -321,7 +328,7 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
               </span>
               <span>·</span>
               <span className={app.cvDocument ? 'text-emerald-700 font-semibold' : 'text-brand-navy/55'}>
-                {app.cvDocument ? 'CV Attached' : `${app.documents.length} Doc(s)`}
+                {app.cvDocument ? 'CV Attached' : `${safeDocuments.length} Doc(s)`}
               </span>
               <span>·</span>
               <span className={app.introVideo ? 'text-emerald-700 font-semibold' : 'text-brand-navy/55'}>
@@ -510,14 +517,14 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
                       Customize Assigned Subjects for {app.fullName} (applied upon Approval):
                     </p>
                     <div className="max-h-48 overflow-y-auto space-y-2.5 pr-1">
-                      {groupedCatalog.map((lvl) => (
+                      {safeGroupedCatalog.map((lvl) => (
                         <div key={lvl.level} className="space-y-1">
                           <p className="text-[11px] font-bold uppercase tracking-wider text-brand-gold">
                             {lvl.sectionHeading}
                           </p>
                           <div className="flex flex-wrap gap-1.5">
-                            {lvl.categories.flatMap((cat) =>
-                              cat.subjects.map((subj) => {
+                            {(Array.isArray(lvl.categories) ? lvl.categories : []).flatMap((cat) =>
+                              (Array.isArray(cat.subjects) ? cat.subjects : []).map((subj) => {
                                 const key = makeTeacherSubjectKey(subj);
                                 const selected = subjectList.some((s) => makeTeacherSubjectKey(s) === key);
                                 return (
@@ -626,12 +633,12 @@ export const TeacherApplicationReviewCard: React.FC<TeacherApplicationReviewCard
                 </p>
               )}
 
-              {app.documents.length > 0 && (
+              {safeDocuments.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold text-brand-navy/70">
-                    Additional Certificates &amp; Files ({app.documents.length})
+                    Additional Certificates &amp; Files ({safeDocuments.length})
                   </p>
-                  {app.documents.map((doc) => (
+                  {safeDocuments.map((doc) => (
                     <div
                       key={doc.id}
                       className="flex items-center justify-between gap-2.5 p-2.5 rounded-lg bg-brand-offwhite border border-brand-navy/10"

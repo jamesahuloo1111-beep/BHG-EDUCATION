@@ -734,6 +734,54 @@ function normalizeParsedDb(
         }))
     : [];
 
+  const normalizedAdmissions = Array.isArray(parsed.admissions)
+    ? parsed.admissions
+        .filter((a): a is LmsDatabase['admissions'][number] => Boolean(a && typeof a === 'object' && typeof a.id === 'string'))
+        .map((a) => ({
+          ...a,
+          referenceCode: typeof a.referenceCode === 'string' && a.referenceCode ? a.referenceCode : a.id,
+          type:
+            a.type === 'bece' || a.type === 'home-tuition' || a.type === 'online-tuition'
+              ? a.type
+              : ('online-tuition' as const),
+          applicantName: typeof a.applicantName === 'string' && a.applicantName ? a.applicantName : 'Applicant',
+          subjects: Array.isArray(a.subjects)
+            ? a.subjects.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            : [],
+          status:
+            a.status === 'pending_review' ||
+            a.status === 'approved' ||
+            a.status === 'tutor_assigned' ||
+            a.status === 'enrolled'
+              ? a.status
+              : ('pending_review' as const),
+          createdAt: typeof a.createdAt === 'string' && a.createdAt ? a.createdAt : new Date().toISOString(),
+          updatedAt:
+            typeof a.updatedAt === 'string' && a.updatedAt
+              ? a.updatedAt
+              : typeof a.createdAt === 'string' && a.createdAt
+                ? a.createdAt
+                : new Date().toISOString(),
+        }))
+    : [];
+
+  const normalizedStudentDocuments = Array.isArray(parsed.studentDocuments)
+    ? parsed.studentDocuments
+        .filter((d): d is LmsDatabase['studentDocuments'][number] => Boolean(d && typeof d === 'object' && typeof d.id === 'string'))
+        .map((d) => ({
+          ...d,
+          originalName: typeof d.originalName === 'string' && d.originalName ? d.originalName : 'document',
+          mimeType:
+            d.mimeType === 'application/pdf' || d.mimeType === 'image/png' || d.mimeType === 'image/jpeg'
+              ? d.mimeType
+              : ('application/pdf' as const),
+          sizeBytes: Number.isFinite(Number(d.sizeBytes)) ? Number(d.sizeBytes) : 0,
+          applicantName: typeof d.applicantName === 'string' ? d.applicantName : 'Student',
+          applicantEmail: typeof d.applicantEmail === 'string' ? d.applicantEmail : '',
+          uploadedAt: typeof d.uploadedAt === 'string' && d.uploadedAt ? d.uploadedAt : new Date().toISOString(),
+        }))
+    : [];
+
   return {
     users: normalizedUsers,
     courses: normalizedCourses,
@@ -745,7 +793,7 @@ function normalizeParsedDb(
         ? parsed.liveSessions
         : SEED_LIVE_SESSIONS,
     liveMessages: Array.isArray(parsed.liveMessages) ? parsed.liveMessages : SEED_LIVE_MESSAGES,
-    admissions: Array.isArray(parsed.admissions) ? parsed.admissions : [],
+    admissions: normalizedAdmissions,
     examDates: Array.isArray(parsed.examDates) ? parsed.examDates : SEED_EXAM_DATES,
     payments: normalizedPayments,
     routineSlots,
@@ -755,7 +803,7 @@ function normalizeParsedDb(
     classroomMessages: Array.isArray(parsed.classroomMessages) ? parsed.classroomMessages : [],
     reminders: sanitizedReminders,
     teacherApplications: normalizedTeacherApps,
-    studentDocuments: Array.isArray(parsed.studentDocuments) ? parsed.studentDocuments : [],
+    studentDocuments: normalizedStudentDocuments,
     passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
     adminNotifications: Array.isArray(parsed.adminNotifications) ? parsed.adminNotifications : [],
     adminAuditLogs: Array.isArray(parsed.adminAuditLogs) ? parsed.adminAuditLogs : [],

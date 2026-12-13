@@ -303,31 +303,43 @@ export function registerAdminRegistrationRoutes(
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const db = getDb();
 
+    const safeTimestamp = (iso: string | undefined): number => {
+      const t = iso ? new Date(iso).getTime() : 0;
+      return Number.isFinite(t) ? t : 0;
+    };
+
     const students = db.users
       .filter((u) => u.role === 'student')
       .map((u) => enrichPublicUser(u, db.courses))
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt));
 
     const teachers = db.users
       .filter((u) => u.role === 'instructor')
       .map((u) => enrichPublicUser(u, db.courses))
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt));
 
     const teacherApplications = [...db.teacherApplications]
       .sort((a, b) => {
-        const order = { 'Pending Verification': 0, Verified: 1, Rejected: 2 };
-        const diff = order[a.status] - order[b.status];
+        const order: Record<string, number> = { 'Pending Verification': 0, Verified: 1, Rejected: 2 };
+        const diff = (order[a.status] ?? 9) - (order[b.status] ?? 9);
         if (diff !== 0) return diff;
-        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        return safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt);
       })
       .map(toPublicTeacherApplication);
 
-    const admissions = [...db.admissions].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
+    const admissions = [...db.admissions]
+      .map((adm) => ({
+        ...adm,
+        referenceCode: adm.referenceCode || adm.id,
+        type: adm.type || 'online-tuition',
+        applicantName: adm.applicantName || 'Applicant',
+        subjects: Array.isArray(adm.subjects) ? adm.subjects : [],
+        status: adm.status || 'pending_review',
+      }))
+      .sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt));
 
     const payments = [...db.payments].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt)
     );
 
     // Unified Submitted Documents (Teacher Applications + Student Documents)
@@ -352,12 +364,12 @@ export function registerAdminRegistrationRoutes(
           ownerType: 'teacher',
           ownerUserId: appRecord.userId,
           applicationId: appRecord.id,
-          applicantName: appRecord.fullName,
-          applicantEmail: appRecord.email,
-          originalName: asset.originalName,
-          mimeType: asset.mimeType,
-          sizeBytes: asset.sizeBytes,
-          uploadedAt: asset.uploadedAt,
+          applicantName: appRecord.fullName || 'Teacher Applicant',
+          applicantEmail: appRecord.email || '',
+          originalName: asset.originalName || 'document',
+          mimeType: asset.mimeType || 'application/pdf',
+          sizeBytes: Number.isFinite(Number(asset.sizeBytes)) ? Number(asset.sizeBytes) : 0,
+          uploadedAt: asset.uploadedAt || appRecord.createdAt,
           verified: Boolean(asset.verified || appRecord.documentsVerified),
           category,
           downloadPath: `/api/teacher-applications/${encodeURIComponent(appRecord.id)}/media/${encodeURIComponent(
@@ -365,22 +377,24 @@ export function registerAdminRegistrationRoutes(
           )}`,
         });
       }
-      for (const doc of appRecord.documents) {
+      const supportingDocs = Array.isArray(appRecord.documents) ? appRecord.documents : [];
+      for (const doc of supportingDocs) {
+        if (!doc || !doc.id) continue;
         const pubDoc: TeacherDocumentRef = {
           id: doc.id,
-          originalName: doc.originalName,
-          mimeType: doc.mimeType,
-          sizeBytes: doc.sizeBytes,
-          uploadedAt: doc.uploadedAt,
-          verified: doc.verified,
+          originalName: doc.originalName || 'certificate',
+          mimeType: doc.mimeType || 'application/pdf',
+          sizeBytes: Number.isFinite(Number(doc.sizeBytes)) ? Number(doc.sizeBytes) : 0,
+          uploadedAt: doc.uploadedAt || appRecord.createdAt,
+          verified: Boolean(doc.verified),
         };
         documents.push({
           id: pubDoc.id,
           ownerType: 'teacher',
           ownerUserId: appRecord.userId,
           applicationId: appRecord.id,
-          applicantName: appRecord.fullName,
-          applicantEmail: appRecord.email,
+          applicantName: appRecord.fullName || 'Teacher Applicant',
+          applicantEmail: appRecord.email || '',
           originalName: pubDoc.originalName,
           mimeType: pubDoc.mimeType,
           sizeBytes: pubDoc.sizeBytes,
@@ -393,23 +407,24 @@ export function registerAdminRegistrationRoutes(
         });
       }
     }
-    for (const sdoc of db.studentDocuments) {
+    for (const sdoc of Array.isArray(db.studentDocuments) ? db.studentDocuments : []) {
+      if (!sdoc || !sdoc.id) continue;
       documents.push({
         id: sdoc.id,
         ownerType: 'student',
         ownerUserId: sdoc.ownerUserId,
-        applicantName: sdoc.applicantName,
-        applicantEmail: sdoc.applicantEmail,
-        originalName: sdoc.originalName,
-        mimeType: sdoc.mimeType,
-        sizeBytes: sdoc.sizeBytes,
+        applicantName: sdoc.applicantName || 'Student',
+        applicantEmail: sdoc.applicantEmail || '',
+        originalName: sdoc.originalName || 'student_document',
+        mimeType: sdoc.mimeType || 'application/pdf',
+        sizeBytes: Number.isFinite(Number(sdoc.sizeBytes)) ? Number(sdoc.sizeBytes) : 0,
         uploadedAt: sdoc.uploadedAt,
-        verified: sdoc.verified,
+        verified: Boolean(sdoc.verified),
         category: sdoc.category || 'Student Record Document',
         downloadPath: `/api/documents/student/${encodeURIComponent(sdoc.id)}`,
       });
     }
-    documents.sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
+    documents.sort((a, b) => safeTimestamp(b.uploadedAt) - safeTimestamp(a.uploadedAt));
 
     // Unified All Registered Email Addresses Directory (deduplicated by email)
     const emailMap = new Map<string, RegisteredEmailEntry>();
@@ -426,7 +441,8 @@ export function registerAdminRegistrationRoutes(
       });
     }
     for (const u of db.users) {
-      const normalized = u.email.toLowerCase();
+      const normalized = (u.email || '').trim().toLowerCase();
+      if (!normalized) continue;
       const accountType: RegisteredEmailEntry['accountType'] =
         u.role === 'instructor' ? 'Teacher' : u.role === 'admin' ? 'Administrator' : 'Student';
       const status = u.isSuspended
@@ -441,7 +457,7 @@ export function registerAdminRegistrationRoutes(
       emailMap.set(normalized, {
         id: `email_${u.id}`,
         email: normalized,
-        name: u.name,
+        name: u.name || 'B.H.G Member',
         accountType,
         status,
         registeredAt: u.createdAt,
@@ -452,14 +468,15 @@ export function registerAdminRegistrationRoutes(
     }
     for (const adm of admissions) {
       if (!adm.contactEmail) continue;
-      const normalized = adm.contactEmail.toLowerCase();
+      const normalized = adm.contactEmail.trim().toLowerCase();
+      if (!normalized) continue;
       if (!emailMap.has(normalized)) {
         emailMap.set(normalized, {
           id: `email_${adm.id}`,
           email: normalized,
-          name: adm.applicantName,
+          name: adm.applicantName || 'Applicant',
           accountType: 'Applicant',
-          status: adm.status.replace(/_/g, ' '),
+          status: (adm.status || 'pending_review').replace(/_/g, ' '),
           registeredAt: adm.createdAt,
           phone: adm.contactPhone,
           gradeOrRole: adm.gradeLevel || adm.type,
@@ -467,7 +484,7 @@ export function registerAdminRegistrationRoutes(
       }
     }
     const emails = Array.from(emailMap.values()).sort(
-      (a, b) => new Date(b.registeredAt).getTime() - new Date(a.registeredAt).getTime()
+      (a, b) => safeTimestamp(b.registeredAt) - safeTimestamp(a.registeredAt)
     );
 
     // Recent Registrations & Submissions feed (newest 25)
@@ -475,51 +492,51 @@ export function registerAdminRegistrationRoutes(
       ...students.map((s): RecentRegistrationItem => ({
         id: `rec_stu_${s.id}`,
         kind: 'student_account',
-        name: s.name,
-        email: s.email,
-        detail: `${s.gradeLevel}${s.tuitionPackageName ? ` · ${s.tuitionPackageName}` : ''}${
+        name: s.name || 'Student',
+        email: s.email || '',
+        detail: `${s.gradeLevel || 'Student'}${s.tuitionPackageName ? ` · ${s.tuitionPackageName}` : ''}${
           s.registrationSource === 'admin_manual' ? ' · Direct Admin Enrollment' : ''
         }`,
         status: s.isSuspended
           ? 'Suspended'
           : s.requiresPasswordSetup
             ? 'Invited'
-            : s.admissionStatus || (s.grantedCourseIds.length > 0 ? 'Active' : 'Registered'),
+            : s.admissionStatus || ((Array.isArray(s.grantedCourseIds) ? s.grantedCourseIds.length : 0) > 0 ? 'Active' : 'Registered'),
         createdAt: s.createdAt,
         targetId: s.id,
       })),
       ...teacherApplications.map((t): RecentRegistrationItem => ({
         id: `rec_tch_${t.id}`,
         kind: 'teacher_application',
-        name: t.fullName,
-        email: t.email,
-        detail: `${t.subjectsTaught.map((s) => s.subjectName).slice(0, 3).join(', ') || 'Faculty Application'} · ${t.documents.length} doc(s)`,
-        status: t.status,
+        name: t.fullName || 'Teacher Applicant',
+        email: t.email || '',
+        detail: `${(Array.isArray(t.subjectsTaught) ? t.subjectsTaught : []).map((s) => s?.subjectName).filter(Boolean).slice(0, 3).join(', ') || 'Faculty Application'} · ${(Array.isArray(t.documents) ? t.documents : []).length} doc(s)`,
+        status: t.status || 'Pending Verification',
         createdAt: t.createdAt,
         targetId: t.id,
       })),
       ...admissions.map((a): RecentRegistrationItem => ({
         id: `rec_adm_${a.id}`,
         kind: 'student_admission',
-        name: a.applicantName,
+        name: a.applicantName || 'Applicant',
         email: a.contactEmail || 'No email provided',
-        detail: `${a.type.replace('-', ' ').toUpperCase()} · ${a.gradeLevel || a.location || a.referenceCode}`,
-        status: a.status.replace(/_/g, ' '),
+        detail: `${(a.type || 'admission').replace(/-/g, ' ').toUpperCase()} · ${a.gradeLevel || a.location || a.referenceCode}`,
+        status: (a.status || 'pending_review').replace(/_/g, ' '),
         createdAt: a.createdAt,
         targetId: a.id,
       })),
       ...payments.map((p): RecentRegistrationItem => ({
         id: `rec_pay_${p.id}`,
         kind: 'package_request',
-        name: p.userName,
-        email: p.userEmail,
-        detail: `${p.packageName} · GHS ${p.priceGhs} (${p.paymentMethod})`,
-        status: p.status.replace(/_/g, ' '),
+        name: p.userName || 'Student',
+        email: p.userEmail || '',
+        detail: `${p.packageName || 'Tuition Package'} · GHS ${p.priceGhs ?? 0} (${p.paymentMethod || 'Payment'})`,
+        status: (p.status || 'pending_verification').replace(/_/g, ' '),
         createdAt: p.createdAt,
         targetId: p.id,
       })),
     ]
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .sort((a, b) => safeTimestamp(b.createdAt) - safeTimestamp(a.createdAt))
       .slice(0, 25);
 
     const sevenDaysAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;

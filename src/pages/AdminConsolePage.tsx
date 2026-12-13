@@ -335,6 +335,7 @@ export const AdminConsolePage: React.FC = () => {
 
   // Admin Registration & Applications Centre State
   const [registrationCentre, setRegistrationCentre] = useState<AdminRegistrationCentreData | null>(null);
+  const [registrationCentreError, setRegistrationCentreError] = useState('');
   const [regSubTab, setRegSubTab] = useState<RegistrationSubTab>('students');
   const [showDirectEnrollModal, setShowDirectEnrollModal] = useState(false);
   const [activeStudentId, setActiveStudentId] = useState<string | null>(null);
@@ -430,6 +431,12 @@ export const AdminConsolePage: React.FC = () => {
       if (user?.role === 'admin') {
         if (regRes) {
           setRegistrationCentre(regRes);
+          setRegistrationCentreError('');
+        } else if (settled[15]?.status === 'rejected') {
+          const reason = settled[15].reason;
+          setRegistrationCentreError(
+            reason instanceof Error ? reason.message : 'Unable to load Registration & Applications Centre data.'
+          );
         }
         const resolvedAdmissions = aRes?.admissions ?? regRes?.admissions;
         if (resolvedAdmissions) setAdmissions(resolvedAdmissions);
@@ -1765,20 +1772,51 @@ export const AdminConsolePage: React.FC = () => {
           ))}
         </div>
 
-        {tab === 'registration_centre' && isAdmin && registrationCentre && (
-          <SectionErrorBoundary sectionName="Registration & Applications Centre">
-            <RegistrationCentrePanel
-              data={registrationCentre}
-              courses={courses}
-              activeSubTab={regSubTab}
-              onChangeSubTab={setRegSubTab}
-              onOpenDirectEnroll={() => setShowDirectEnrollModal(true)}
-              onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
-              onRefresh={loadAll}
-              onNotice={(msg) => setNotice(msg)}
-              onError={(msg) => setError(msg)}
-            />
-          </SectionErrorBoundary>
+        {tab === 'registration_centre' && isAdmin && (
+          registrationCentre ? (
+            <SectionErrorBoundary
+              sectionName="Registration & Applications Centre"
+              resetKey={regSubTab}
+              onRetry={loadAll}
+            >
+              <RegistrationCentrePanel
+                data={registrationCentre}
+                courses={courses}
+                activeSubTab={regSubTab}
+                onChangeSubTab={setRegSubTab}
+                onOpenDirectEnroll={() => setShowDirectEnrollModal(true)}
+                onOpenStudentProfile={(studentId) => setActiveStudentId(studentId)}
+                onRefresh={loadAll}
+                onNotice={(msg) => setNotice(msg)}
+                onError={(msg) => setError(msg)}
+              />
+            </SectionErrorBoundary>
+          ) : refreshingConsole ? (
+            <div className="bg-white rounded-xl border border-brand-navy/10 p-10 flex flex-col items-center justify-center gap-3 text-center">
+              <div className="w-7 h-7 rounded-full border-2 border-brand-navy/20 border-t-brand-gold animate-spin" />
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-brand-navy/65">
+                Loading Registration &amp; Applications Centre...
+              </p>
+            </div>
+          ) : (
+            <div className="bg-white rounded-xl border border-amber-200 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-brand-navy">
+                  Unable to load Registration &amp; Applications Centre
+                </p>
+                <p className="text-xs text-brand-navy/70">
+                  {registrationCentreError || 'The registration records request did not complete. Please retry.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadAll()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-brand-navy hover:bg-brand-gold text-white text-xs font-semibold transition-colors shrink-0"
+              >
+                Retry Loading
+              </button>
+            </div>
+          )
         )}
 
         {tab === 'teacher_apps' && isAdmin && (

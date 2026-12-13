@@ -241,6 +241,7 @@ interface SectionErrorBoundaryProps {
   sectionName: string;
   silent?: boolean;
   resetKey?: string;
+  onRetry?: () => void | Promise<void>;
 }
 
 interface SectionErrorBoundaryState {
@@ -286,6 +287,11 @@ export class SectionErrorBoundary extends React.Component<
 
   private handleReset = (): void => {
     this.setState({ hasError: false, errorId: '' });
+    if (this.props.onRetry) {
+      void Promise.resolve(this.props.onRetry()).catch(() => {
+        // Error state handled by caller
+      });
+    }
   };
 
   render(): React.ReactNode {

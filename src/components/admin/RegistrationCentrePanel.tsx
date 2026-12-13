@@ -112,14 +112,26 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
     'All'
   );
 
+  const safeCourses = useMemo(() => (Array.isArray(courses) ? courses : []), [courses]);
+  const safeStudents = useMemo(() => (Array.isArray(data?.students) ? data.students : []), [data?.students]);
+  const safeAdmissions = useMemo(() => (Array.isArray(data?.admissions) ? data.admissions : []), [data?.admissions]);
+  const safeTeacherApplications = useMemo(
+    () => (Array.isArray(data?.teacherApplications) ? data.teacherApplications : []),
+    [data?.teacherApplications]
+  );
+  const safeTeachers = useMemo(() => (Array.isArray(data?.teachers) ? data.teachers : []), [data?.teachers]);
+  const safePayments = useMemo(() => (Array.isArray(data?.payments) ? data.payments : []), [data?.payments]);
+  const safeDocuments = useMemo(() => (Array.isArray(data?.documents) ? data.documents : []), [data?.documents]);
+  const safeEmails = useMemo(() => (Array.isArray(data?.emails) ? data.emails : []), [data?.emails]);
+
   const groupedSubjects = useMemo(
-    () => groupTeacherSubjectsByLevelAndCategory(getAllCatalogSubjects(courses)),
-    [courses]
+    () => groupTeacherSubjectsByLevelAndCategory(getAllCatalogSubjects(safeCourses)),
+    [safeCourses]
   );
 
   const teacherById = useMemo(
-    () => new Map<string, PublicUser>((Array.isArray(data?.teachers) ? data.teachers : []).map((t) => [t.id, t])),
-    [data?.teachers]
+    () => new Map<string, PublicUser>(safeTeachers.map((t) => [t.id, t])),
+    [safeTeachers]
   );
 
   const filteredStudents = useMemo(() => {
@@ -344,22 +356,22 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
             [
               {
                 id: 'students',
-                label: `Student Registrations (${data.students.length + data.admissions.length})`,
+                label: `Student Registrations (${safeStudents.length + safeAdmissions.length})`,
                 icon: GraduationCap,
               },
               {
                 id: 'teachers',
-                label: `Teacher Applications (${data.teacherApplications.length})`,
+                label: `Teacher Applications (${safeTeacherApplications.length})`,
                 icon: UserCheck,
               },
               {
                 id: 'documents',
-                label: `Submitted Documents (${data.documents.length})`,
+                label: `Submitted Documents (${safeDocuments.length})`,
                 icon: FileText,
               },
               {
                 id: 'emails',
-                label: `All Registered Emails (${data.emails.length})`,
+                label: `All Registered Emails (${safeEmails.length})`,
                 icon: Mail,
               },
             ] as const
@@ -447,20 +459,22 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                   </thead>
                   <tbody className="divide-y divide-brand-navy/10">
                     {filteredStudents.map((st) => {
-                      const latestPay = data.payments.find((p) => p.userId === st.id);
+                      const latestPay = safePayments.find((p) => p.userId === st.id);
                       const packageLabel = st.tuitionPackageName || latestPay?.packageName || 'Not selected';
+                      const selectedSubjects = Array.isArray(st.selectedSubjects) ? st.selectedSubjects : [];
+                      const grantedCourseIds = Array.isArray(st.grantedCourseIds) ? st.grantedCourseIds : [];
                       const subjectList =
-                        st.selectedSubjects && st.selectedSubjects.length > 0
-                          ? st.selectedSubjects.join(', ')
-                          : st.grantedCourseIds.length > 0
-                            ? `${st.grantedCourseIds.length} unlocked subject(s)`
+                        selectedSubjects.length > 0
+                          ? selectedSubjects.join(', ')
+                          : grantedCourseIds.length > 0
+                            ? `${grantedCourseIds.length} unlocked subject(s)`
                             : 'None selected yet';
                       const statusLabel = st.isSuspended
                         ? 'Suspended'
                         : st.requiresPasswordSetup
                           ? 'Invited (Setup Pending)'
                           : st.admissionStatus
-                            ? st.admissionStatus.replace(/_/g, ' ')
+                            ? String(st.admissionStatus).replace(/_/g, ' ')
                             : 'Active';
 
                       return (
@@ -471,7 +485,7 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                               onClick={() => onOpenStudentProfile(st.id)}
                               className="text-left group"
                             >
-                              <p className="font-semibold text-brand-navy group-hover:text-brand-gold">{st.name}</p>
+                              <p className="font-semibold text-brand-navy group-hover:text-brand-gold">{st.name || 'Student'}</p>
                               <p className="text-[11px] font-mono text-brand-navy/55">
                                 {st.studentCode || 'Standard Account'}
                                 {st.registrationSource === 'admin_manual' ? ' · Direct Admin' : ''}
@@ -479,11 +493,11 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                             </button>
                           </td>
                           <td className="py-3 px-3">
-                            <p className="font-mono text-[11px] text-brand-navy">{st.email}</p>
+                            <p className="font-mono text-[11px] text-brand-navy">{st.email || '—'}</p>
                             <p className="text-[11px] text-brand-navy/60">{st.phone || 'No phone'}</p>
                           </td>
                           <td className="py-3 px-3">
-                            <p className="font-medium text-brand-navy">{st.gradeLevel}</p>
+                            <p className="font-medium text-brand-navy">{st.gradeLevel || 'Unassigned'}</p>
                             <p className="text-[11px] text-brand-navy/60">
                               {st.academicCategory || resolveUserTrack(st.gradeLevel)}
                               {st.shsProgramme ? ` · ${st.shsProgramme}` : ''}
@@ -494,7 +508,7 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                               {subjectList}
                             </p>
                             <p className="text-[11px] text-brand-navy/60 truncate">
-                              {packageLabel} · {st.grantedCourseIds.length} unlocked
+                              {packageLabel} · {grantedCourseIds.length} unlocked
                             </p>
                           </td>
                           <td className="py-3 px-3 whitespace-nowrap text-brand-navy/65 tabular-nums">
@@ -543,45 +557,54 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-brand-navy/10">
-                    {filteredAdmissions.map((adm) => (
-                      <tr key={adm.id} className="hover:bg-brand-offwhite/60">
-                        <td className="py-3 px-3">
-                          <p className="font-semibold text-brand-navy">{adm.applicantName}</p>
-                          <p className="text-[11px] font-mono text-brand-navy/55">{adm.referenceCode}</p>
-                        </td>
-                        <td className="py-3 px-3">
-                          <p className="text-[11px] font-mono text-brand-navy">{adm.contactEmail || '—'}</p>
-                          <p className="text-[11px] text-brand-navy/60">{adm.contactPhone || '—'}</p>
-                        </td>
-                        <td className="py-3 px-3">
-                          <p className="font-medium text-brand-navy uppercase text-[11px]">
-                            {adm.type.replace('-', ' ')}
-                          </p>
-                          <p className="text-[11px] text-brand-navy/60">{adm.gradeLevel || adm.location || 'General'}</p>
-                        </td>
-                        <td className="py-3 px-3 max-w-[200px] truncate text-brand-navy/80">
-                          {adm.subjects.join(', ') || '—'}
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap text-brand-navy/65 tabular-nums">
-                          {formatGhanaDateTime(adm.createdAt)}
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap font-semibold text-brand-navy capitalize">
-                          {adm.status.replace(/_/g, ' ')}
-                        </td>
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedAdmission(adm);
-                              setAdmissionNoteDraft(adm.adminNote || '');
-                            }}
-                            className="text-xs font-semibold text-brand-navy hover:text-brand-gold underline"
-                          >
-                            View Application
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredAdmissions.map((adm) => {
+                      const admSubjects = Array.isArray(adm.subjects) ? adm.subjects : [];
+                      const admSubjectsLabel =
+                        admSubjects.length > 0
+                          ? admSubjects.join(', ')
+                          : adm.subjectCount
+                            ? `${adm.subjectCount} subject(s) requested`
+                            : '—';
+                      return (
+                        <tr key={adm.id} className="hover:bg-brand-offwhite/60">
+                          <td className="py-3 px-3">
+                            <p className="font-semibold text-brand-navy">{adm.applicantName || 'Applicant'}</p>
+                            <p className="text-[11px] font-mono text-brand-navy/55">{adm.referenceCode || adm.id}</p>
+                          </td>
+                          <td className="py-3 px-3">
+                            <p className="text-[11px] font-mono text-brand-navy">{adm.contactEmail || '—'}</p>
+                            <p className="text-[11px] text-brand-navy/60">{adm.contactPhone || '—'}</p>
+                          </td>
+                          <td className="py-3 px-3">
+                            <p className="font-medium text-brand-navy uppercase text-[11px]">
+                              {(adm.type || 'admission').replace(/-/g, ' ')}
+                            </p>
+                            <p className="text-[11px] text-brand-navy/60">{adm.gradeLevel || adm.location || 'General'}</p>
+                          </td>
+                          <td className="py-3 px-3 max-w-[200px] truncate text-brand-navy/80" title={admSubjectsLabel}>
+                            {admSubjectsLabel}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap text-brand-navy/65 tabular-nums">
+                            {formatGhanaDateTime(adm.createdAt)}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap font-semibold text-brand-navy capitalize">
+                            {(adm.status || 'pending_review').replace(/_/g, ' ')}
+                          </td>
+                          <td className="py-3 px-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedAdmission(adm);
+                                setAdmissionNoteDraft(adm.adminNote || '');
+                              }}
+                              className="text-xs font-semibold text-brand-navy hover:text-brand-gold underline"
+                            >
+                              View Application
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -617,11 +640,11 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                   }`}
                 >
                   {statusOpt === 'all'
-                    ? `All (${data.teacherApplications.length})`
+                    ? `All (${safeTeacherApplications.length})`
                     : statusOpt === 'suspended'
-                      ? `Suspended (${data.teachers.filter((t) => t.isSuspended).length})`
+                      ? `Suspended (${safeTeachers.filter((t) => t.isSuspended).length})`
                       : `${statusOpt} (${
-                          data.teacherApplications.filter((a) => resolveTeacherApplicationStatus(a) === statusOpt)
+                          safeTeacherApplications.filter((a) => resolveTeacherApplicationStatus(a) === statusOpt)
                             .length
                         })`}
                 </button>
@@ -675,14 +698,14 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: 'all', label: `All (${data.documents.length})` },
+                  { id: 'all', label: `All (${safeDocuments.length})` },
                   {
                     id: 'teacher',
-                    label: `Teacher Docs (${data.documents.filter((d) => d.ownerType === 'teacher').length})`,
+                    label: `Teacher Docs (${safeDocuments.filter((d) => d.ownerType === 'teacher').length})`,
                   },
                   {
                     id: 'student',
-                    label: `Student Docs (${data.documents.filter((d) => d.ownerType === 'student').length})`,
+                    label: `Student Docs (${safeDocuments.filter((d) => d.ownerType === 'student').length})`,
                   },
                 ] as const
               ).map((flt) => (
@@ -711,7 +734,7 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
               className="px-3 py-1.5 rounded-lg border border-brand-navy/20 text-xs bg-white min-w-[200px]"
             >
               <option value="">Select student account...</option>
-              {data.students.map((st) => (
+              {safeStudents.map((st) => (
                 <option key={st.id} value={st.id}>
                   {st.name} ({st.email})
                 </option>
@@ -767,9 +790,12 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
                         <p className="font-medium text-brand-navy">{doc.applicantName}</p>
                         <p className="text-[11px] font-mono text-brand-navy/60">{doc.applicantEmail}</p>
                       </td>
-                      <td className="py-3 px-3 capitalize text-brand-navy">{doc.ownerType}</td>
+                      <td className="py-3 px-3 capitalize text-brand-navy">{doc.ownerType || 'record'}</td>
                       <td className="py-3 px-3 text-brand-navy/70 tabular-nums">
-                        {(doc.sizeBytes / 1024).toFixed(1)} KB · {doc.mimeType.split('/')[1]?.toUpperCase()}
+                        {(Number.isFinite(Number(doc.sizeBytes)) ? Number(doc.sizeBytes) / 1024 : 0).toFixed(1)} KB ·{' '}
+                        {typeof doc.mimeType === 'string' && doc.mimeType.includes('/')
+                          ? doc.mimeType.split('/')[1].toUpperCase()
+                          : (doc.mimeType || 'FILE').toUpperCase()}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap text-brand-navy/65 tabular-nums">
                         {formatGhanaDateTime(doc.uploadedAt)}
@@ -904,9 +930,12 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
             <div className="px-5 py-4 bg-brand-offwhite border-b border-brand-navy/10 flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-gold">
-                  {selectedAdmission.referenceCode} · {selectedAdmission.type.replace('-', ' ')}
+                  {selectedAdmission.referenceCode || selectedAdmission.id} ·{' '}
+                  {(selectedAdmission.type || 'admission').replace(/-/g, ' ')}
                 </p>
-                <h3 className="font-serif text-xl font-bold text-brand-navy">{selectedAdmission.applicantName}</h3>
+                <h3 className="font-serif text-xl font-bold text-brand-navy">
+                  {selectedAdmission.applicantName || 'Applicant'}
+                </h3>
               </div>
               <button
                 type="button"
@@ -939,7 +968,13 @@ export const RegistrationCentrePanel: React.FC<RegistrationCentrePanelProps> = (
               </div>
               <div>
                 <p className="font-semibold text-brand-navy mb-1">Selected Subjects</p>
-                <p className="text-brand-navy/80">{selectedAdmission.subjects.join(', ') || 'None specified'}</p>
+                <p className="text-brand-navy/80">
+                  {Array.isArray(selectedAdmission.subjects) && selectedAdmission.subjects.length > 0
+                    ? selectedAdmission.subjects.join(', ')
+                    : selectedAdmission.subjectCount
+                      ? `${selectedAdmission.subjectCount} subject(s) requested`
+                      : 'None specified'}
+                </p>
               </div>
               {selectedAdmission.notes && (
                 <div>

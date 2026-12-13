@@ -138,11 +138,13 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
     setLatestInvite(null);
   }, [student]);
 
+  const safeCourses = useMemo(() => (Array.isArray(courses) ? courses : []), [courses]);
   const studentTrack = useMemo(() => resolveUserTrack(gradeLevel), [gradeLevel]);
-  const trackCourses = useMemo(() => courses.filter((c) => c.level === studentTrack), [courses, studentTrack]);
+  const trackCourses = useMemo(() => safeCourses.filter((c) => c.level === studentTrack), [safeCourses, studentTrack]);
 
   if (!student) return null;
 
+  const grantedCourseIds = Array.isArray(student.grantedCourseIds) ? student.grantedCourseIds : [];
   const studentEmailLower = (student.email || '').toLowerCase();
   const studentEnrollments = (Array.isArray(enrollments) ? enrollments : []).filter((e) => e.userId === student.id);
   const studentPayments = (Array.isArray(payments) ? payments : []).filter((p) => p.userId === student.id);
@@ -315,7 +317,7 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
           {(
             [
               { id: 'profile', label: 'Profile & Subjects' },
-              { id: 'access', label: `Subject Access (${student.grantedCourseIds.length} Unlocked)` },
+              { id: 'access', label: `Subject Access (${grantedCourseIds.length} Unlocked)` },
               { id: 'history', label: `Documents & History (${studentDocs.length + studentPayments.length})` },
             ] as const
           ).map((t) => (
@@ -633,7 +635,7 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                 </div>
                 <div className="divide-y divide-brand-navy/10 border border-brand-navy/10 rounded-xl overflow-hidden">
                   {trackCourses.map((course) => {
-                    const isGranted = student.grantedCourseIds.includes(course.id);
+                    const isGranted = grantedCourseIds.includes(course.id);
                     const rec = student.subjectAccess?.[course.id];
                     const busy = busyAction === `access:${course.id}`;
                     return (
@@ -754,7 +756,7 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                             {doc.originalName}
                           </p>
                           <p className="text-[11px] text-brand-navy/60">
-                            {doc.category} · {(doc.sizeBytes / 1024).toFixed(1)} KB · {formatGhanaDateTime(doc.uploadedAt)}
+                            {doc.category || 'Document'} · {(Number.isFinite(Number(doc.sizeBytes)) ? Number(doc.sizeBytes) / 1024 : 0).toFixed(1)} KB · {formatGhanaDateTime(doc.uploadedAt)}
                           </p>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -801,7 +803,7 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                           </p>
                         </div>
                         <span className="font-semibold text-brand-navy capitalize">
-                          {pay.status.replace(/_/g, ' ')}
+                          {(pay.status || 'pending_verification').replace(/_/g, ' ')}
                         </span>
                       </div>
                     ))}
@@ -817,7 +819,8 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                 ) : (
                   <div className="space-y-2">
                     {studentEnrollments.map((enr) => {
-                      const course = courses.find((c) => c.id === enr.courseId);
+                      const course = safeCourses.find((c) => c.id === enr.courseId);
+                      const completedCount = Array.isArray(enr.completedLessonIds) ? enr.completedLessonIds.length : 0;
                       return (
                         <div
                           key={enr.id}
@@ -826,7 +829,7 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                           <div>
                             <p className="font-semibold text-brand-navy">{course?.title || enr.courseId}</p>
                             <p className="text-brand-navy/60">
-                              Enrolled {formatGhanaDateTime(enr.enrolledAt)} · {enr.completedLessonIds.length} lessons
+                              Enrolled {formatGhanaDateTime(enr.enrolledAt)} · {completedCount} lessons
                               completed
                             </p>
                           </div>
@@ -853,13 +856,18 @@ export const StudentProfileDrawer: React.FC<StudentProfileDrawerProps> = ({
                         className="p-3 rounded-lg border border-brand-navy/10 bg-brand-offwhite text-xs space-y-1"
                       >
                         <p className="font-semibold text-brand-navy">
-                          {adm.referenceCode} · {adm.type.replace('-', ' ').toUpperCase()} ·{' '}
-                          <span className="capitalize">{adm.status.replace(/_/g, ' ')}</span>
+                          {adm.referenceCode || adm.id} · {(adm.type || 'admission').replace(/-/g, ' ').toUpperCase()} ·{' '}
+                          <span className="capitalize">{(adm.status || 'pending_review').replace(/_/g, ' ')}</span>
                         </p>
                         <p className="text-brand-navy/65">
                           {adm.dateOfBirth ? `DOB: ${formatFullDateOfBirth(adm.dateOfBirth)} · ` : ''}
-                          Subjects: {adm.subjects?.length ? adm.subjects.join(', ') : 'None specified'} · Submitted{' '}
-                          {formatGhanaDateTime(adm.createdAt)}
+                          Subjects:{' '}
+                          {Array.isArray(adm.subjects) && adm.subjects.length > 0
+                            ? adm.subjects.join(', ')
+                            : adm.subjectCount
+                              ? `${adm.subjectCount} subject(s) requested`
+                              : 'None specified'}{' '}
+                          · Submitted {formatGhanaDateTime(adm.createdAt)}
                         </p>
                       </div>
                     ))}
