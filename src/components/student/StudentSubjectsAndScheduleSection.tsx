@@ -172,6 +172,86 @@ export const StudentSubjectsAndScheduleSection: React.FC = () => {
         <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
       )}
 
+      {/* Account Approval & Learning Package Status Strip (Tracked Separately) */}
+      {data && (
+        <section className="bg-white rounded-xl border border-brand-navy/10 p-4 sm:p-5 grid sm:grid-cols-2 gap-3">
+          <div className="rounded-lg border border-brand-navy/10 bg-brand-offwhite/60 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/55">
+                Student Approval Status
+              </p>
+              <p className="text-sm font-bold text-brand-navy mt-0.5">
+                {data.admissionStatus === 'suspended'
+                  ? 'Account Suspended'
+                  : data.admissionStatus === 'rejected'
+                    ? 'Application Rejected'
+                    : data.isApproved
+                      ? 'Approved Student'
+                      : 'Pending Administrative Approval'}
+              </p>
+            </div>
+            <span
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border shrink-0 ${
+                data.admissionStatus === 'suspended'
+                  ? 'bg-orange-50 text-orange-800 border-orange-200'
+                  : data.admissionStatus === 'rejected'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                    : data.isApproved
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+              }`}
+            >
+              {data.admissionStatus === 'suspended'
+                ? 'Suspended'
+                : data.admissionStatus === 'rejected'
+                  ? 'Rejected'
+                  : data.isApproved
+                    ? 'Approved'
+                    : 'Pending'}
+            </span>
+          </div>
+
+          <div className="rounded-lg border border-brand-navy/10 bg-brand-offwhite/60 p-3.5 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/55">
+                Learning Package Status
+              </p>
+              <p className="text-sm font-bold text-brand-navy mt-0.5">
+                {data.tuitionPackageName || 'No Package Registered Yet'}
+              </p>
+              {data.packageExpiresAt && (
+                <p className="text-[11px] text-brand-navy/60">
+                  Valid until {new Date(data.packageExpiresAt).toLocaleDateString('en-GB')}
+                </p>
+              )}
+            </div>
+            <span
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border shrink-0 ${
+                data.packageStatus === 'active'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : data.packageStatus === 'pending'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : data.packageStatus === 'expired'
+                      ? 'bg-rose-50 text-rose-800 border-rose-200'
+                      : data.packageStatus === 'suspended'
+                        ? 'bg-orange-50 text-orange-800 border-orange-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+            >
+              {data.packageStatus === 'active'
+                ? 'Active'
+                : data.packageStatus === 'pending'
+                  ? 'Pending'
+                  : data.packageStatus === 'expired'
+                    ? 'Expired'
+                    : data.packageStatus === 'suspended'
+                      ? 'Suspended'
+                      : 'Not Registered'}
+            </span>
+          </div>
+        </section>
+      )}
+
       {/* =====================================================================
           1. MY SUBJECTS (STRICTLY ENROLLED SUBJECTS ONLY)
          ===================================================================== */}

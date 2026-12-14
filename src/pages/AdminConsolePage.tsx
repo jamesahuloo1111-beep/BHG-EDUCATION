@@ -79,6 +79,9 @@ import { AdminExamsPanel } from '../components/admin/AdminExamsPanel';
 import { AdminBirthdaysPanel } from '../components/admin/AdminBirthdaysPanel';
 import { AdminTeacherPromptsPanel } from '../components/admin/AdminTeacherPromptsPanel';
 import { AdminEnrollmentScheduleHub } from '../components/admin/AdminEnrollmentScheduleHub';
+import { AdminLiveStatsBar } from '../components/admin/AdminLiveStatsBar';
+import { AdminStudentManagementPanel } from '../components/admin/AdminStudentManagementPanel';
+import { AdminTeacherManagementPanel } from '../components/admin/AdminTeacherManagementPanel';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import { SectionErrorBoundary } from '../components/ErrorBoundary';
 import { safeDatetimeLocalValue } from '../lib/errorReporting';
@@ -88,6 +91,7 @@ import {
 } from '../lib/teacherApplicationStatus';
 import type {
   AdminRegistrationCentreData,
+  AdminUserManagementOverviewResponse,
   AdmissionRequest,
   AdmissionStatus,
   AssignmentSubmission,
@@ -111,14 +115,19 @@ import type {
   RoutineDay,
   RoutineSlot,
   ShsProgramme,
+  StudentApprovalCategory,
+  StudentPackageStatus,
   SubmittedDocumentEntry,
   TeacherApplication,
   TeacherApplicationStatus,
   TeacherAssignedSubject,
+  TeacherVerificationCategory,
   VirtualClassroom,
 } from '../types/lms';
 
 type ConsoleTab =
+  | 'student_management'
+  | 'teacher_management'
   | 'registration_centre'
   | 'enrollment_scheduling'
   | 'access'
@@ -144,6 +153,8 @@ export const AdminConsolePage: React.FC = () => {
     const requestedTab = searchParams.get('tab') as ConsoleTab | null;
     const allowedTabs: ConsoleTab[] = isAdmin
       ? [
+          'student_management',
+          'teacher_management',
           'registration_centre',
           'enrollment_scheduling',
           'access',
@@ -181,6 +192,19 @@ export const AdminConsolePage: React.FC = () => {
   });
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [userManagementData, setUserManagementData] =
+    useState<AdminUserManagementOverviewResponse | null>(null);
+  const [userManagementLoading, setUserManagementLoading] = useState(false);
+  const [studentMgmtFilter, setStudentMgmtFilter] = useState<{
+    category: 'all' | StudentApprovalCategory;
+    packageStatus: 'all' | StudentPackageStatus;
+    nonce: number;
+  }>({ category: 'all', packageStatus: 'all', nonce: 0 });
+  const [teacherMgmtFilter, setTeacherMgmtFilter] = useState<{
+    category: 'all' | TeacherVerificationCategory;
+    onlyWithAssignments: boolean;
+    nonce: number;
+  }>({ category: 'all', onlyWithAssignments: false, nonce: 0 });
 
   // Create Course State
   const [courseTitle, setCourseTitle] = useState('');
@@ -381,6 +405,7 @@ export const AdminConsolePage: React.FC = () => {
           ? api.getAdminPasswordResets()
           : Promise.resolve({ requests: [] as PublicPasswordResetRequest[] }),
         user?.role === 'admin' ? api.getAdminRegistrationCentre() : Promise.resolve(null),
+        user?.role === 'admin' ? api.getAdminUserManagementOverview() : Promise.resolve(null),
       ]);
 
       const unwrap = <T,>(idx: number): T | null => {
@@ -404,6 +429,7 @@ export const AdminConsolePage: React.FC = () => {
       const tAppRes = unwrap<{ applications: TeacherApplication[]; teachers: PublicUser[] }>(13);
       const pwRes = unwrap<{ requests: PublicPasswordResetRequest[] }>(14);
       const regRes = unwrap<AdminRegistrationCentreData | null>(15);
+      const userMgmtRes = unwrap<AdminUserManagementOverviewResponse | null>(16);
 
       if (cRes) {
         const loadedCourses = Array.isArray(cRes.courses) ? cRes.courses : [];
@@ -432,6 +458,9 @@ export const AdminConsolePage: React.FC = () => {
       if (monRes) setClassroomMonitor(monRes);
 
       if (user?.role === 'admin') {
+        if (userMgmtRes) {
+          setUserManagementData(userMgmtRes);
+        }
         if (regRes) {
           setRegistrationCentre(regRes);
           setRegistrationCentreError('');
@@ -490,7 +519,10 @@ export const AdminConsolePage: React.FC = () => {
       const allowedTabs: ConsoleTab[] =
         user?.role === 'admin'
           ? [
+              'student_management',
+              'teacher_management',
               'registration_centre',
+              'enrollment_scheduling',
               'access',
               'directory',
               'teacher_apps',
@@ -521,11 +553,12 @@ export const AdminConsolePage: React.FC = () => {
     if (!isVerifiedAccess) return;
     const timer = window.setInterval(async () => {
       try {
-        const [remRes, clsRes, monRes, regRes] = await Promise.all([
+        const [remRes, clsRes, monRes, regRes, userMgmtRes] = await Promise.all([
           api.getReminders().catch(() => null),
           api.getVirtualClassrooms().catch(() => null),
           user?.role === 'admin' ? api.getAdminClassroomsMonitor().catch(() => null) : Promise.resolve(null),
           user?.role === 'admin' ? api.getAdminRegistrationCentre().catch(() => null) : Promise.resolve(null),
+          user?.role === 'admin' ? api.getAdminUserManagementOverview().catch(() => null) : Promise.resolve(null),
         ]);
         const nextReminders = Array.isArray(remRes?.reminders) ? remRes.reminders : null;
         const nextClassrooms = Array.isArray(clsRes?.classrooms) ? clsRes.classrooms : null;
@@ -553,6 +586,9 @@ export const AdminConsolePage: React.FC = () => {
           setAdminPayments(regRes.payments);
           setTeacherApplications(regRes.teacherApplications);
           setTeacherDirectory(regRes.teachers);
+        }
+        if (userMgmtRes) {
+          setUserManagementData(userMgmtRes);
         }
       } catch {
         // silent background poll
@@ -1518,6 +1554,40 @@ export const AdminConsolePage: React.FC = () => {
           />
         </SectionErrorBoundary>
 
+        {/* Live Student & Teacher Statistics Bar (12 Clickable Live DB Metrics) */}
+        {isAdmin && (
+          <SectionErrorBoundary sectionName="Live Directory Statistics">
+            <AdminLiveStatsBar
+              stats={userManagementData?.stats ?? null}
+              loading={refreshingConsole || userManagementLoading}
+              onRefresh={async () => {
+                setUserManagementLoading(true);
+                try {
+                  await loadAll();
+                } finally {
+                  setUserManagementLoading(false);
+                }
+              }}
+              onSelectStudentStat={(target) => {
+                setStudentMgmtFilter((prev) => ({
+                  category: target.category,
+                  packageStatus: target.packageStatus || 'all',
+                  nonce: prev.nonce + 1,
+                }));
+                setTab('student_management');
+              }}
+              onSelectTeacherStat={(target) => {
+                setTeacherMgmtFilter((prev) => ({
+                  category: target.category,
+                  onlyWithAssignments: Boolean(target.onlyWithAssignments),
+                  nonce: prev.nonce + 1,
+                }));
+                setTab('teacher_management');
+              }}
+            />
+          </SectionErrorBoundary>
+        )}
+
         {/* Summary Stats, Persistent Admin Notifications & Recent Registrations */}
         {isAdmin && registrationCentre ? (
           <AdminSummaryAndNotifications
@@ -1719,13 +1789,31 @@ export const AdminConsolePage: React.FC = () => {
               ...(isAdmin
                 ? [
                     {
+                      id: 'student_management',
+                      label: `Student Management${
+                        userManagementData?.stats.students.totalPending
+                          ? ` (${userManagementData.stats.students.totalPending} pending)`
+                          : ''
+                      }`,
+                      icon: Users,
+                    } as const,
+                    {
+                      id: 'teacher_management',
+                      label: `Teacher Management${
+                        userManagementData?.stats.teachers.totalPendingApplications
+                          ? ` (${userManagementData.stats.teachers.totalPendingApplications} pending)`
+                          : ''
+                      }`,
+                      icon: GraduationCap,
+                    } as const,
+                    {
                       id: 'registration_centre',
                       label: `Registration & Applications${
                         registrationCentre?.summary.unreadNotificationsCount
                           ? ` (${registrationCentre.summary.unreadNotificationsCount})`
                           : ''
                       }`,
-                      icon: Users,
+                      icon: UserCheck,
                     } as const,
                     {
                       id: 'enrollment_scheduling',
@@ -1779,6 +1867,33 @@ export const AdminConsolePage: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {tab === 'student_management' && isAdmin && (
+          <SectionErrorBoundary sectionName="Student Management">
+            <AdminStudentManagementPanel
+              data={userManagementData}
+              loading={refreshingConsole || userManagementLoading}
+              onRefresh={loadAll}
+              initialCategory={studentMgmtFilter.category}
+              initialPackageFilter={studentMgmtFilter.packageStatus}
+              filterNonce={studentMgmtFilter.nonce}
+            />
+          </SectionErrorBoundary>
+        )}
+
+        {tab === 'teacher_management' && isAdmin && (
+          <SectionErrorBoundary sectionName="Teacher Management">
+            <AdminTeacherManagementPanel
+              data={userManagementData}
+              loading={refreshingConsole || userManagementLoading}
+              onRefresh={loadAll}
+              onOpenScheduleTab={() => setTab('enrollment_scheduling')}
+              initialCategory={teacherMgmtFilter.category}
+              initialOnlyWithAssignments={teacherMgmtFilter.onlyWithAssignments}
+              filterNonce={teacherMgmtFilter.nonce}
+            />
+          </SectionErrorBoundary>
+        )}
 
         {tab === 'enrollment_scheduling' && isAdmin && (
           <SectionErrorBoundary sectionName="Enrollment, Teacher Assignment & Class Scheduling">

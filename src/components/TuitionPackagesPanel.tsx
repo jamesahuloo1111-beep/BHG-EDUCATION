@@ -36,6 +36,13 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
 }) => {
   const { user, refreshMe } = useAuth();
   const isStudent = user?.role === 'student';
+  const isApprovedStudent =
+    !isStudent ||
+    (!user?.isSuspended &&
+      user?.admissionStatus !== 'pending_review' &&
+      user?.admissionStatus !== 'waitlisted' &&
+      user?.admissionStatus !== 'rejected' &&
+      user?.admissionStatus !== 'suspended');
   const lockedStudentTrack = isStudent ? resolveUserTrack(user.gradeLevel) : null;
 
   const [viewTrack, setViewTrack] = useState<LevelTrack>(lockedStudentTrack || 'JHS / BECE');
@@ -228,6 +235,25 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
 
   return (
     <>
+      {isStudent && !isApprovedStudent && (
+        <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-950 flex items-start gap-3">
+          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold">Student Approval Required Before Package Registration</p>
+            <p className="mt-0.5 text-amber-900">
+              Your account status is currently{' '}
+              <strong>
+                {user?.isSuspended || user?.admissionStatus === 'suspended'
+                  ? 'Suspended'
+                  : user?.admissionStatus === 'rejected'
+                    ? 'Rejected'
+                    : 'Pending Approval'}
+              </strong>
+              . Once B.H.G Administration approves your application, you will be eligible to register for a learning package and access your allocated subjects.
+            </p>
+          </div>
+        </div>
+      )}
       {/* Track & Core / Elective Breakdown */}
       <div className="bg-white rounded-xl border border-brand-navy/10 p-6 space-y-5 mb-8">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-brand-navy/10 pb-4">
@@ -383,14 +409,15 @@ export const TuitionPackagesPanel: React.FC<TuitionPackagesPanelProps> = ({
 
             <button
               type="button"
-              onClick={() => setSelectedPkg(pkg)}
-              className={`mt-6 w-full py-3 rounded-lg text-xs font-semibold transition-colors ${
+              disabled={!isApprovedStudent}
+              onClick={() => isApprovedStudent && setSelectedPkg(pkg)}
+              className={`mt-6 w-full py-3 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 idx === 5
                   ? 'bg-brand-gold hover:bg-white hover:text-brand-navy text-white'
                   : 'bg-brand-navy hover:bg-brand-gold text-white'
               }`}
             >
-              Pay GHS {pkg.priceGhs} / month
+              {isApprovedStudent ? `Pay GHS ${pkg.priceGhs} / month` : 'Awaiting Student Approval'}
             </button>
           </div>
         ))}

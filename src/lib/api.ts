@@ -5,6 +5,7 @@ import type {
   AdminRegistrationCentreData,
   AdminSchedulingOverviewResponse,
   AdminTeacherPromptsOverviewResponse,
+  AdminUserManagementOverviewResponse,
   AdmissionRequest,
   AdmissionStatus,
   AdmissionType,
@@ -43,6 +44,8 @@ import type {
   LiveChatMessage,
   LiveSession,
   ManagedExamListItem,
+  ManagedStudentRecord,
+  ManagedTeacherRecord,
   MeetingDirectoryEntry,
   OnlineExam,
   OnlineExamStatus,
@@ -64,6 +67,7 @@ import type {
   StudentAssignedExamItem,
   StudentExamSessionPayload,
   StudentMyAcademicsResponse,
+  StudentPackageStatus,
   StudentSubjectEnrollment,
   SubmittedDocumentEntry,
   TeacherApplication,
@@ -78,6 +82,7 @@ import type {
   TeacherExamPermissions,
   TeacherMediaAssetRef,
   TeacherMorningPromptsResponse,
+  TeacherVerificationStatus,
   VirtualClassroom,
 } from '../types/lms';
 
@@ -1844,6 +1849,129 @@ export const api = {
     apiFetch<{ ok: boolean; updated: number }>('/api/scheduling/notifications/read-all', {
       method: 'POST',
     }),
+
+  // ============================================================================
+  // Student & Teacher Approval, Subject Allocation & User Management System
+  // ============================================================================
+
+  getAdminUserManagementOverview: () =>
+    apiFetch<AdminUserManagementOverviewResponse>('/api/admin/user-management/overview', {
+      cache: 'no-store',
+    }),
+
+  updateStudentApprovalStatus: (
+    studentId: string,
+    body: { action: 'approve' | 'reject' | 'suspend' | 'reinstate'; reason?: string }
+  ) =>
+    apiFetch<{ student: ManagedStudentRecord }>(
+      `/api/admin/user-management/students/${encodeURIComponent(studentId)}/status`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  editManagedStudent: (
+    studentId: string,
+    body: {
+      name?: string;
+      email?: string;
+      phone?: string;
+      parentContact?: string;
+      gradeLevel?: string;
+      shsProgramme?: ShsProgramme;
+      dateOfBirth?: string;
+      admissionStatus?: StudentAdmissionStatus;
+      isSuspended?: boolean;
+      tuitionPackageId?: string;
+      packageStatus?: StudentPackageStatus;
+      packageExpiresAt?: string;
+      subjectKeys?: string[];
+      editNote?: string;
+    }
+  ) =>
+    apiFetch<{ student: ManagedStudentRecord; changedFields: string[] }>(
+      `/api/admin/user-management/students/${encodeURIComponent(studentId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  updateStudentPackageAccess: (
+    studentId: string,
+    body: {
+      packageId?: string;
+      packageStatus: StudentPackageStatus;
+      packageExpiresAt?: string;
+      note?: string;
+    }
+  ) =>
+    apiFetch<{ student: ManagedStudentRecord }>(
+      `/api/admin/user-management/students/${encodeURIComponent(studentId)}/package`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  approveStandaloneAdmission: (admissionId: string) =>
+    apiFetch<{ student: ManagedStudentRecord; temporaryPassword?: string }>(
+      `/api/admin/user-management/admissions/${encodeURIComponent(admissionId)}/approve`,
+      {
+        method: 'POST',
+      }
+    ),
+
+  updateTeacherVerificationStatus: (
+    teacherId: string,
+    body: { action: 'approve' | 'reject' | 'suspend' | 'reinstate'; reason?: string }
+  ) =>
+    apiFetch<{ teacher: ManagedTeacherRecord }>(
+      `/api/admin/user-management/teachers/${encodeURIComponent(teacherId)}/status`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  editManagedTeacher: (
+    teacherId: string,
+    body: {
+      name?: string;
+      email?: string;
+      phone?: string;
+      schoolOrInstitution?: string;
+      qualifications?: string;
+      subjectSpecialization?: string;
+      dateOfBirth?: string;
+      teacherStatus?: TeacherVerificationStatus;
+      isSuspended?: boolean;
+      editNote?: string;
+    }
+  ) =>
+    apiFetch<{ teacher: ManagedTeacherRecord; changedFields: string[] }>(
+      `/api/admin/user-management/teachers/${encodeURIComponent(teacherId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  allocateTeacherSubjects: (
+    teacherId: string,
+    body: {
+      subjectKeys: string[];
+      notes?: string;
+    }
+  ) =>
+    apiFetch<{ teacher: ManagedTeacherRecord }>(
+      `/api/admin/user-management/teachers/${encodeURIComponent(teacherId)}/subjects`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
 };
 
 

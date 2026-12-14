@@ -21,9 +21,11 @@ import type {
   ScheduleNotification,
   ScheduleNotificationType,
   SchedulingCatalogSubject,
+  StudentAdmissionStatus,
   StudentMyAcademicsResponse,
   StudentMyScheduleItem,
   StudentMySubjectItem,
+  StudentPackageStatus,
   StudentSubjectEnrollment,
   TeacherAssignedClassItem,
   TeacherAssignedClassesResponse,
@@ -102,11 +104,32 @@ export function isStudentApproved(user: StoredUser): boolean {
   if (
     user.admissionStatus === 'pending_review' ||
     user.admissionStatus === 'waitlisted' ||
+    user.admissionStatus === 'rejected' ||
     user.admissionStatus === 'suspended'
   ) {
     return false;
   }
   return true;
+}
+
+export function resolveEffectivePackageStatus(
+  db: LmsDatabase,
+  student: StoredUser
+): StudentPackageStatus {
+  if (student.packageStatus) {
+    if (
+      student.packageStatus === 'active' &&
+      student.packageExpiresAt &&
+      Date.parse(student.packageExpiresAt) < Date.now()
+    ) {
+      return 'expired';
+    }
+    return student.packageStatus;
+  }
+  const userPayments = db.payments.filter((p) => p.userId === student.id);
+  if (userPayments.some((p) => p.status === 'verified')) return 'active';
+  if (userPayments.some((p) => p.status === 'pending_verification')) return 'pending';
+  return 'not_registered';
 }
 
 export function isTeacherVerifiedAndApproved(user: StoredUser): boolean {
@@ -337,7 +360,7 @@ function getActiveEnrolledStudentsForSubject(
   return students.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function syncStudentLegacyFields(db: LmsDatabase, student: StoredUser): void {
+export function syncStudentLegacyFields(db: LmsDatabase, student: StoredUser): void {
   const activeEnrollments = db.studentSubjectEnrollments.filter(
     (e) => e.studentId === student.id && e.status === 'active'
   );
@@ -530,7 +553,7 @@ export function detectScheduleConflicts(
   return conflicts;
 }
 
-function createNotification(
+export function createNotification(
   db: LmsDatabase,
   payload: {
     recipientUserId: string;
@@ -2137,11 +2160,21 @@ export function registerClassSchedulingRoutes(
       .filter((n) => n.recipientUserId === student.id)
       .slice(0, 50);
 
+    const effectiveAdmissionStatus: StudentAdmissionStatus = student.isSuspended
+      ? 'suspended'
+      : student.admissionStatus || (approved ? 'approved' : 'pending_review');
+    const effectivePackageStatus = resolveEffectivePackageStatus(db, student);
+
     const payload: StudentMyAcademicsResponse = {
       studentId: student.id,
       studentName: student.name,
       gradeLevel: student.gradeLevel || 'JHS 1',
       isApproved: approved,
+      admissionStatus: effectiveAdmissionStatus,
+      packageStatus: effectivePackageStatus,
+      tuitionPackageId: student.tuitionPackageId,
+      tuitionPackageName: student.tuitionPackageName,
+      packageExpiresAt: student.packageExpiresAt,
       mySubjects,
       mySchedules,
       upcomingSchedules,

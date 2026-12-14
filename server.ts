@@ -45,7 +45,12 @@ import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationR
 import { registerOnlineExamRoutes } from './src/server/exams.ts';
 import { parseDateOfBirthInput, registerBirthdayRoutes } from './src/server/birthdays.ts';
 import { registerTeacherClassPromptRoutes } from './src/server/teacherClassPrompts.ts';
-import { registerClassSchedulingRoutes } from './src/server/classScheduling.ts';
+import {
+  createNotification,
+  isStudentApproved,
+  registerClassSchedulingRoutes,
+} from './src/server/classScheduling.ts';
+import { registerUserManagementRoutes } from './src/server/userManagement.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
@@ -949,7 +954,8 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       subjectSpecialization: derivedSpec,
       assignedSubjects: requestedRole === 'instructor' && sanitizedSubjects.length > 0 ? sanitizedSubjects : undefined,
       teacherStatus: requestedRole === 'instructor' ? ('Pending Verification' as TeacherVerificationStatus) : undefined,
-      admissionStatus: requestedRole === 'student' ? ('enrolled' as const) : undefined,
+      admissionStatus: requestedRole === 'student' ? ('pending_review' as const) : undefined,
+      packageStatus: requestedRole === 'student' ? ('not_registered' as const) : undefined,
       registrationSource: requestedRole === 'instructor' ? ('teacher_application' as const) : ('public_signup' as const),
       invitationStatus: 'activated' as const,
       phone: studentPhone,
@@ -3069,6 +3075,13 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       res.status(403).json({ error: 'Please sign in with a Student account to make package payments.' });
       return;
     }
+    if (!isStudentApproved(user)) {
+      res.status(403).json({
+        error:
+          'Your student account must be approved by B.H.G Administration before registering for a learning package.',
+      });
+      return;
+    }
 
     const studentTrack = resolveUserTrack(user.gradeLevel);
     const validElectivesForTrack = new Set(getElectivesForTrack(studentTrack, 'All'));
@@ -3174,6 +3187,10 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
 
     user.tuitionPackageId = pkg.id;
     user.tuitionPackageName = pkg.name;
+    if (user.packageStatus !== 'active') {
+      user.packageStatus = 'pending';
+    }
+    user.packageUpdatedAt = payment.createdAt;
     if (!Array.isArray(user.selectedCourseIds) || user.selectedCourseIds.length === 0) {
       user.selectedCourseIds = courseIds;
     }
@@ -3280,6 +3297,19 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       }
     }
 
+    student.tuitionPackageId = payment.packageId;
+    student.tuitionPackageName = payment.packageName;
+    student.packageStatus = 'active';
+    student.packageUpdatedAt = payment.verifiedAt;
+
+    createNotification(db, {
+      recipientUserId: student.id,
+      recipientRole: 'student',
+      type: 'package_updated',
+      title: `Learning Package Activated: ${payment.packageName}`,
+      message: `Your payment (${payment.transactionRef}) has been verified and your ${payment.packageName} learning package is now Active.`,
+    });
+
     recordAdminAuditLog(db, {
       adminUserId: req.authUser!.userId,
       adminName: req.authUser!.name,
@@ -3319,6 +3349,17 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
           };
         }
       }
+      if (student.packageStatus === 'pending') {
+        student.packageStatus = 'not_registered';
+        student.packageUpdatedAt = payment.verifiedAt;
+      }
+      createNotification(db, {
+        recipientUserId: student.id,
+        recipientRole: 'student',
+        type: 'package_updated',
+        title: 'Package Payment Verification Update',
+        message: `Your payment reference ${payment.transactionRef} could not be confirmed: ${adminNote}`,
+      });
     }
 
     recordAdminAuditLog(db, {
@@ -4976,6 +5017,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     requireVerifiedStaff,
     requireAdmin,
     enrichPublicUser,
+  });
+
+  // --- Student & Teacher Approval, Subject Allocation & User Management System ---
+  registerUserManagementRoutes(app, {
+    requireAdmin,
+    isValidEmail,
   });
 
   // --- Structured Privacy-Safe Diagnostic Error Reporting ---

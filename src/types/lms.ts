@@ -165,7 +165,20 @@ export interface TeacherApplication {
   updatedAt: string;
 }
 
-export type StudentAdmissionStatus = 'pending_review' | 'approved' | 'enrolled' | 'waitlisted' | 'suspended';
+export type StudentAdmissionStatus =
+  | 'pending_review'
+  | 'approved'
+  | 'enrolled'
+  | 'waitlisted'
+  | 'rejected'
+  | 'suspended';
+
+export type StudentPackageStatus =
+  | 'not_registered'
+  | 'pending'
+  | 'active'
+  | 'expired'
+  | 'suspended';
 
 export interface PublicUser {
   id: string;
@@ -184,7 +197,13 @@ export interface PublicUser {
   selectedCourseIds?: string[];
   tuitionPackageId?: string;
   tuitionPackageName?: string;
+  packageStatus?: StudentPackageStatus;
+  packageExpiresAt?: string;
+  packageUpdatedAt?: string;
   admissionStatus?: StudentAdmissionStatus;
+  approvalRejectionReason?: string;
+  approvedAt?: string;
+  approvedBy?: string;
   registrationSource?: 'public_signup' | 'admin_manual' | 'teacher_application';
   requiresPasswordSetup?: boolean;
   invitationStatus?: 'none' | 'invited' | 'activated';
@@ -1325,7 +1344,13 @@ export type ScheduleNotificationType =
   | 'lesson_cancelled'
   | 'change_requested'
   | 'change_resolved'
-  | 'enrollment_updated';
+  | 'enrollment_updated'
+  | 'student_approved'
+  | 'student_status_updated'
+  | 'package_updated'
+  | 'teacher_approved'
+  | 'teacher_status_updated'
+  | 'teacher_subjects_updated';
 
 export interface ScheduleNotification {
   id: string;
@@ -1457,6 +1482,11 @@ export interface StudentMyAcademicsResponse {
   studentName: string;
   gradeLevel: string;
   isApproved: boolean;
+  admissionStatus: StudentAdmissionStatus;
+  packageStatus: StudentPackageStatus;
+  tuitionPackageId?: string;
+  tuitionPackageName?: string;
+  packageExpiresAt?: string;
   mySubjects: StudentMySubjectItem[];
   mySchedules: StudentMyScheduleItem[];
   upcomingSchedules: StudentMyScheduleItem[];
@@ -1464,6 +1494,115 @@ export interface StudentMyAcademicsResponse {
   notifications: ScheduleNotification[];
   unreadNotificationCount: number;
 }
+
+// ============================================================================
+// Administrator Student & Teacher Approval, Subject Allocation & Live Stats
+// ============================================================================
+
+export type StudentApprovalCategory = 'pending' | 'approved' | 'rejected' | 'suspended';
+export type TeacherVerificationCategory = 'pending' | 'approved' | 'rejected' | 'suspended';
+
+export interface AdminUserManagementLiveStats {
+  students: {
+    totalRegistered: number;
+    totalPending: number;
+    totalApproved: number;
+    totalRejected: number;
+    totalSuspended: number;
+    totalActivePackage: number;
+  };
+  teachers: {
+    totalRegistered: number;
+    totalPendingApplications: number;
+    totalApprovedVerified: number;
+    totalRejected: number;
+    totalSuspended: number;
+    totalWithActiveAssignments: number;
+  };
+}
+
+export interface ManagedStudentRecord {
+  id: string;
+  studentCode: string;
+  name: string;
+  email: string;
+  phone?: string;
+  parentContact?: string;
+  gradeLevel: string;
+  academicCategory: LevelTrack;
+  shsProgramme?: ShsProgramme;
+  dateOfBirth?: string;
+  applicationDate: string;
+  admissionStatus: StudentAdmissionStatus;
+  approvalCategory: StudentApprovalCategory;
+  approvalRejectionReason?: string;
+  suspensionReason?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  isSuspended: boolean;
+  packageStatus: StudentPackageStatus;
+  tuitionPackageId?: string;
+  tuitionPackageName?: string;
+  packageExpiresAt?: string;
+  packageUpdatedAt?: string;
+  assignedSubjects: StudentSubjectEnrollment[];
+  paymentsCount: number;
+  latestPaymentRef?: string;
+  latestPaymentStatus?: PaymentTransaction['status'];
+  auditHistory: AdminAuditLog[];
+}
+
+export interface ManagedTeacherRecord {
+  id: string;
+  applicationId?: string;
+  applicationReference?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  location?: string;
+  schoolOrInstitution?: string;
+  qualifications?: string;
+  highestQualification?: string;
+  yearsExperience?: number;
+  dateOfBirth?: string;
+  subjectSpecialization?: string;
+  createdAt: string;
+  teacherStatus: TeacherVerificationStatus;
+  applicationStatus?: TeacherApplicationStatus;
+  verificationCategory: TeacherVerificationCategory;
+  isSuspended: boolean;
+  suspensionReason?: string;
+  adminNote?: string;
+  documentsVerified: boolean;
+  profilePhoto?: TeacherMediaAssetRef;
+  cvDocument?: TeacherMediaAssetRef;
+  introVideo?: TeacherMediaAssetRef;
+  documents: TeacherDocumentRef[];
+  qualifiedSubjects: SchedulingCatalogSubject[];
+  activeSubjectAssignments: TeacherSubjectAssignment[];
+  assignedLessons: ClassScheduleRecord[];
+  assignedLessonsCount: number;
+  upcomingLessonsCount: number;
+  auditHistory: AdminAuditLog[];
+}
+
+export interface AdminUserManagementOverviewResponse {
+  stats: AdminUserManagementLiveStats;
+  students: ManagedStudentRecord[];
+  teachers: ManagedTeacherRecord[];
+  standaloneAdmissions: AdmissionRequest[];
+  catalogSubjects: SchedulingCatalogSubject[];
+  packages: Array<{
+    id: string;
+    name: string;
+    shortLabel: string;
+    electivesCount: number;
+    priceGhs: number;
+    summary: string;
+  }>;
+  recentAuditLogs: AdminAuditLog[];
+}
+
 
 
 
