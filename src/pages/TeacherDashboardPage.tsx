@@ -28,6 +28,7 @@ import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCeleb
 import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
 import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
 import { TeacherMorningClassPromptSection } from '../components/teacher/TeacherMorningClassPromptSection';
+import { TeacherAssignedClassesSection } from '../components/teacher/TeacherAssignedClassesSection';
 import { SectionErrorBoundary } from '../components/ErrorBoundary';
 import type {
   AiQuestionFormat,
@@ -38,7 +39,7 @@ import type {
   TeacherDashboardData,
 } from '../types/lms';
 
-type TeacherTab = 'overview' | 'exams' | 'schedule' | 'live' | 'ai' | 'students';
+type TeacherTab = 'overview' | 'assigned_classes' | 'exams' | 'schedule' | 'live' | 'ai' | 'students';
 
 interface NoteUploadFile {
   id: string;
@@ -83,7 +84,7 @@ export const TeacherDashboardPage: React.FC = () => {
 
   const [searchParams] = useSearchParams();
   const initialTabParam = searchParams.get('tab');
-  const validTabs: TeacherTab[] = ['overview', 'exams', 'schedule', 'live', 'ai', 'students'];
+  const validTabs: TeacherTab[] = ['overview', 'assigned_classes', 'exams', 'schedule', 'live', 'ai', 'students'];
   const [tab, setTab] = useState<TeacherTab>(() =>
     initialTabParam && validTabs.includes(initialTabParam as TeacherTab)
       ? (initialTabParam as TeacherTab)
@@ -97,6 +98,7 @@ export const TeacherDashboardPage: React.FC = () => {
     }
   }, [searchParams]);
   const [data, setData] = useState<TeacherDashboardData | null>(null);
+  const [assignedClassesCount, setAssignedClassesCount] = useState(0);
   const [birthdayFeed, setBirthdayFeed] = useState<BirthdayFeedPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
@@ -672,8 +674,13 @@ export const TeacherDashboardPage: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Teacher Overview', icon: BookOpen },
+              {
+                id: 'assigned_classes',
+                label: `My Assigned Classes${assignedClassesCount > 0 ? ` (${assignedClassesCount})` : ''}`,
+                icon: Calendar,
+              },
               { id: 'exams', label: 'Online Exams & Quizzes', icon: ClipboardCheck },
-              { id: 'schedule', label: `My Schedule (${virtualClassrooms.length + routineSlots.length})`, icon: Calendar },
+              { id: 'schedule', label: `Virtual Classrooms (${virtualClassrooms.length + routineSlots.length})`, icon: Calendar },
               { id: 'live', label: `Live Class (${liveSessions.length})`, icon: Video },
               { id: 'ai', label: 'AI Question Builder', icon: Sparkles },
               { id: 'students', label: `My Students (${activeStudentsCount})`, icon: Users },
@@ -691,6 +698,15 @@ export const TeacherDashboardPage: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {/* MY ASSIGNED CLASSES (ADMIN-PUBLISHED SCHEDULES ASSIGNED SPECIFICALLY TO THIS TEACHER) */}
+        {(tab === 'overview' || tab === 'assigned_classes') && (
+          <SectionErrorBoundary sectionName="My Assigned Classes">
+            <TeacherAssignedClassesSection
+              onLoadedCount={(upcoming) => setAssignedClassesCount(upcoming)}
+            />
+          </SectionErrorBoundary>
+        )}
 
         {/* ONLINE EXAMINATIONS & QUIZZES WORKSPACE */}
         {tab === 'exams' && (

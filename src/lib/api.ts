@@ -3,6 +3,7 @@ import type {
   AdminExamsOverviewData,
   AdminNotification,
   AdminRegistrationCentreData,
+  AdminSchedulingOverviewResponse,
   AdminTeacherPromptsOverviewResponse,
   AdmissionRequest,
   AdmissionStatus,
@@ -20,6 +21,8 @@ import type {
   ClassroomJoinMode,
   ClassroomMaterial,
   ClassroomMediaStatus,
+  ClassScheduleRecord,
+  ClassScheduleStatus,
   Course,
   CourseCategory,
   Enrollment,
@@ -52,17 +55,26 @@ import type {
   RoutineActivityType,
   RoutineDay,
   RoutineSlot,
+  ScheduleChangeRequest,
+  ScheduleConflictItem,
+  ScheduleMeetingPlatform,
+  ScheduleNotification,
   ShsProgramme,
   StudentAdmissionStatus,
   StudentAssignedExamItem,
   StudentExamSessionPayload,
+  StudentMyAcademicsResponse,
+  StudentSubjectEnrollment,
   SubmittedDocumentEntry,
   TeacherApplication,
+  TeacherAssignedClassesResponse,
+  TeacherAssignedClassItem,
   TeacherAssignedSubject,
   TeacherClassPromptPreferences,
   TeacherClassPromptRecord,
   TeacherDashboardData,
   TeacherExamNotification,
+  TeacherSubjectAssignment,
   TeacherExamPermissions,
   TeacherMediaAssetRef,
   TeacherMorningPromptsResponse,
@@ -1627,7 +1639,213 @@ export const api = {
         method: 'POST',
       }
     ),
+
+  // ============================================================================
+  // Student Enrollment, Teacher Assignment & Class Scheduling Management APIs
+  // ============================================================================
+
+  getAdminSchedulingOverview: () =>
+    apiFetch<AdminSchedulingOverviewResponse>('/api/admin/scheduling/overview', {
+      cache: 'no-store',
+    }),
+
+  approveStudentForEnrollment: (studentId: string) =>
+    apiFetch<{ ok: boolean; studentId: string; admissionStatus: string }>(
+      `/api/admin/scheduling/students/${encodeURIComponent(studentId)}/approve`,
+      { method: 'POST' }
+    ),
+
+  updateStudentSubjectEnrollments: (studentId: string, subjectKeys: string[]) =>
+    apiFetch<{
+      enrollments: StudentSubjectEnrollment[];
+      addedSubjects: string[];
+      removedSubjects: string[];
+    }>(`/api/admin/scheduling/students/${encodeURIComponent(studentId)}/enrollments`, {
+      method: 'PUT',
+      body: JSON.stringify({ subjectKeys }),
+    }),
+
+  addStudentSubjectEnrollment: (studentId: string, subjectKey: string) =>
+    apiFetch<{ enrollment: StudentSubjectEnrollment }>(
+      `/api/admin/scheduling/students/${encodeURIComponent(studentId)}/enrollments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ subjectKey }),
+      }
+    ),
+
+  removeStudentSubjectEnrollment: (studentId: string, enrollmentId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/scheduling/students/${encodeURIComponent(studentId)}/enrollments/${encodeURIComponent(enrollmentId)}`,
+      { method: 'DELETE' }
+    ),
+
+  createTeacherSubjectAssignment: (teacherId: string, subjectKey: string) =>
+    apiFetch<{ assignment: TeacherSubjectAssignment }>('/api/admin/scheduling/teacher-assignments', {
+      method: 'POST',
+      body: JSON.stringify({ teacherId, subjectKey }),
+    }),
+
+  removeTeacherSubjectAssignment: (assignmentId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/scheduling/teacher-assignments/${encodeURIComponent(assignmentId)}`,
+      { method: 'DELETE' }
+    ),
+
+  checkClassScheduleConflicts: (body: {
+    teacherId: string;
+    level: LevelTrack;
+    className: string;
+    subjectKey: string;
+    scheduledDate: string;
+    startTime: string;
+    endTime: string;
+    meetingLink: string;
+    excludeScheduleId?: string;
+  }) =>
+    apiFetch<{ hasConflict: boolean; conflicts: ScheduleConflictItem[] }>(
+      '/api/admin/scheduling/schedules/check-conflicts',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  createClassSchedule: (body: {
+    subjectKey: string;
+    className: string;
+    title: string;
+    description?: string;
+    instructions?: string;
+    teacherId: string;
+    scheduledDate: string;
+    startTime: string;
+    endTime: string;
+    meetingPlatform: ScheduleMeetingPlatform;
+    meetingLink: string;
+    allowTeacherNotes?: boolean;
+  }) =>
+    apiFetch<{
+      schedule: ClassScheduleRecord & {
+        enrolledStudentCount: number;
+        enrolledStudents: Array<{ id: string; name: string; email: string; gradeLevel: string }>;
+      };
+      notifiedStudentsCount: number;
+    }>('/api/admin/scheduling/schedules', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  updateClassSchedule: (
+    scheduleId: string,
+    body: Partial<{
+      className: string;
+      title: string;
+      description: string;
+      instructions: string;
+      teacherId: string;
+      scheduledDate: string;
+      startTime: string;
+      endTime: string;
+      meetingPlatform: ScheduleMeetingPlatform;
+      meetingLink: string;
+      allowTeacherNotes: boolean;
+      status: ClassScheduleStatus;
+    }>
+  ) =>
+    apiFetch<{
+      schedule: ClassScheduleRecord & {
+        enrolledStudentCount: number;
+        enrolledStudents: Array<{ id: string; name: string; email: string; gradeLevel: string }>;
+      };
+      teacherChanged: boolean;
+      timingChanged: boolean;
+    }>(`/api/admin/scheduling/schedules/${encodeURIComponent(scheduleId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  cancelClassSchedule: (scheduleId: string, reason: string) =>
+    apiFetch<{ schedule: ClassScheduleRecord; notifiedStudentsCount: number }>(
+      `/api/admin/scheduling/schedules/${encodeURIComponent(scheduleId)}/cancel`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+
+  resolveScheduleChangeRequest: (
+    requestId: string,
+    body: {
+      decision: 'approved' | 'declined';
+      adminResponseNote?: string;
+      applyRequestedTime?: boolean;
+    }
+  ) =>
+    apiFetch<{ changeRequest: ScheduleChangeRequest; schedule: ClassScheduleRecord | null }>(
+      `/api/admin/scheduling/change-requests/${encodeURIComponent(requestId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  getTeacherAssignedClasses: () =>
+    apiFetch<TeacherAssignedClassesResponse>('/api/teacher/assigned-classes', {
+      cache: 'no-store',
+    }),
+
+  updateTeacherAssignedClassNotes: (
+    scheduleId: string,
+    body: {
+      teacherNotes?: string;
+      instructions?: string;
+      newAttachment?: { title: string; url?: string; note?: string };
+      removeAttachmentId?: string;
+    }
+  ) =>
+    apiFetch<{ schedule: TeacherAssignedClassItem }>(
+      `/api/teacher/assigned-classes/${encodeURIComponent(scheduleId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  submitTeacherScheduleChangeRequest: (
+    scheduleId: string,
+    body: {
+      requestedDate?: string;
+      requestedStartTime?: string;
+      requestedEndTime?: string;
+      reason: string;
+    }
+  ) =>
+    apiFetch<{ changeRequest: ScheduleChangeRequest }>(
+      `/api/teacher/assigned-classes/${encodeURIComponent(scheduleId)}/change-request`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  getStudentMyAcademics: () =>
+    apiFetch<StudentMyAcademicsResponse>('/api/student/my-academics', {
+      cache: 'no-store',
+    }),
+
+  markScheduleNotificationRead: (notificationId: string) =>
+    apiFetch<{ notification: ScheduleNotification }>(
+      `/api/scheduling/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'POST' }
+    ),
+
+  markAllScheduleNotificationsRead: () =>
+    apiFetch<{ ok: boolean; updated: number }>('/api/scheduling/notifications/read-all', {
+      method: 'POST',
+    }),
 };
+
 
 
 

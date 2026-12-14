@@ -45,6 +45,7 @@ import { registerAdminRegistrationRoutes } from './src/server/adminRegistrationR
 import { registerOnlineExamRoutes } from './src/server/exams.ts';
 import { parseDateOfBirthInput, registerBirthdayRoutes } from './src/server/birthdays.ts';
 import { registerTeacherClassPromptRoutes } from './src/server/teacherClassPrompts.ts';
+import { registerClassSchedulingRoutes } from './src/server/classScheduling.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
 import { loadPersistedBlob, savePersistedBlob } from './src/server/storage.ts';
 import {
@@ -4967,6 +4968,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     enrichPublicUser,
     resolvePublicBaseUrl,
     isServerlessEnvironment: effectiveServerless,
+  });
+
+  // --- Student Enrollment, Teacher Assignment & Class Scheduling Management System ---
+  registerClassSchedulingRoutes(app, {
+    requireAuth,
+    requireVerifiedStaff,
+    requireAdmin,
+    enrichPublicUser,
   });
 
   // --- Structured Privacy-Safe Diagnostic Error Reporting ---

@@ -12,6 +12,7 @@ import type {
   ClassroomAttendanceRecord,
   ClassroomChatMessage,
   ClassroomMaterial,
+  ClassScheduleRecord,
   Course,
   Enrollment,
   ExamAttempt,
@@ -24,12 +25,16 @@ import type {
   PaymentTransaction,
   PublicUser,
   RoutineSlot,
+  ScheduleChangeRequest,
+  ScheduleNotification,
   StoredExamMediaAsset,
+  StudentSubjectEnrollment,
   TeacherApplication,
   TeacherClassPromptRecord,
   TeacherDocumentRef,
   TeacherExamNotification,
   TeacherMediaAssetRef,
+  TeacherSubjectAssignment,
   UserRole,
   VirtualClassroom,
 } from '../types/lms.ts';
@@ -148,6 +153,11 @@ export interface LmsDatabase {
   birthdayWishes: BirthdayWish[];
   birthdaySettings: BirthdaySettings;
   teacherClassPrompts: TeacherClassPromptRecord[];
+  studentSubjectEnrollments: StudentSubjectEnrollment[];
+  teacherSubjectAssignments: TeacherSubjectAssignment[];
+  classSchedules: ClassScheduleRecord[];
+  scheduleChangeRequests: ScheduleChangeRequest[];
+  scheduleNotifications: ScheduleNotification[];
 }
 
 export const DEFAULT_BIRTHDAY_SETTINGS: BirthdaySettings = {
@@ -326,6 +336,11 @@ function createInitialDb(): LmsDatabase {
     birthdayWishes: [],
     birthdaySettings: { ...DEFAULT_BIRTHDAY_SETTINGS },
     teacherClassPrompts: [],
+    studentSubjectEnrollments: [],
+    teacherSubjectAssignments: [],
+    classSchedules: [],
+    scheduleChangeRequests: [],
+    scheduleNotifications: [],
   };
 }
 
@@ -392,6 +407,11 @@ function isValidPartialDbObject(candidate: unknown): candidate is Partial<LmsDat
     'examMediaAssets',
     'birthdayWishes',
     'teacherClassPrompts',
+    'studentSubjectEnrollments',
+    'teacherSubjectAssignments',
+    'classSchedules',
+    'scheduleChangeRequests',
+    'scheduleNotifications',
   ];
   for (const key of arrayKeys) {
     if (key in obj && obj[key] !== undefined && !Array.isArray(obj[key])) {
@@ -412,7 +432,10 @@ function countCriticalRecords(db: LmsDatabase): number {
     db.teacherApplications.length +
     db.onlineExams.length +
     db.examAttempts.length +
-    db.birthdayWishes.length
+    db.birthdayWishes.length +
+    db.studentSubjectEnrollments.length +
+    db.teacherSubjectAssignments.length +
+    db.classSchedules.length
   );
 }
 
@@ -821,6 +844,35 @@ function normalizeParsedDb(
           }
         : { ...DEFAULT_BIRTHDAY_SETTINGS },
     teacherClassPrompts: Array.isArray(parsed.teacherClassPrompts) ? parsed.teacherClassPrompts : [],
+    studentSubjectEnrollments: Array.isArray(parsed.studentSubjectEnrollments)
+      ? parsed.studentSubjectEnrollments.filter(
+          (e): e is StudentSubjectEnrollment => Boolean(e && typeof e === 'object' && typeof e.id === 'string')
+        )
+      : [],
+    teacherSubjectAssignments: Array.isArray(parsed.teacherSubjectAssignments)
+      ? parsed.teacherSubjectAssignments.filter(
+          (a): a is TeacherSubjectAssignment => Boolean(a && typeof a === 'object' && typeof a.id === 'string')
+        )
+      : [],
+    classSchedules: Array.isArray(parsed.classSchedules)
+      ? parsed.classSchedules
+          .filter((s): s is ClassScheduleRecord => Boolean(s && typeof s === 'object' && typeof s.id === 'string'))
+          .map((s) => ({
+            ...s,
+            attachments: Array.isArray(s.attachments) ? s.attachments : [],
+            previousTeacherIds: Array.isArray(s.previousTeacherIds) ? s.previousTeacherIds : [],
+          }))
+      : [],
+    scheduleChangeRequests: Array.isArray(parsed.scheduleChangeRequests)
+      ? parsed.scheduleChangeRequests.filter(
+          (r): r is ScheduleChangeRequest => Boolean(r && typeof r === 'object' && typeof r.id === 'string')
+        )
+      : [],
+    scheduleNotifications: Array.isArray(parsed.scheduleNotifications)
+      ? parsed.scheduleNotifications.filter(
+          (n): n is ScheduleNotification => Boolean(n && typeof n === 'object' && typeof n.id === 'string')
+        )
+      : [],
   };
 }
 

@@ -22,6 +22,7 @@ import { LogoIcon } from '../components/Layout';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import { UpcomingBirthdaysSection } from '../components/birthdays/UpcomingBirthdaysSection';
 import { BirthdayProfileCard } from '../components/birthdays/BirthdayProfileCard';
+import { StudentSubjectsAndScheduleSection } from '../components/student/StudentSubjectsAndScheduleSection';
 import { SectionErrorBoundary } from '../components/ErrorBoundary';
 
 const ADMISSION_STATUS_LABELS: Record<AdmissionRequest['status'], string> = {
@@ -454,6 +455,13 @@ export const StudentPortalPage: React.FC = () => {
               })}
             </div>
           </section>
+        )}
+
+        {/* MY SUBJECTS & MY CLASS SCHEDULE (Admin-Enrolled Subjects & Published Lessons) */}
+        {!isStaff && (
+          <SectionErrorBoundary sectionName="My Subjects & Class Schedule">
+            <StudentSubjectsAndScheduleSection />
+          </SectionErrorBoundary>
         )}
 
         <SectionErrorBoundary sectionName="Weekly Learning Routine">

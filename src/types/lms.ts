@@ -620,14 +620,19 @@ export type AdminNotificationType =
   | 'package_requested'
   | 'admission_submitted'
   | 'student_manual_enrolled'
-  | 'birthday_celebration';
+  | 'birthday_celebration'
+  | 'teacher_assigned'
+  | 'schedule_published'
+  | 'schedule_updated'
+  | 'schedule_cancelled'
+  | 'schedule_change_requested';
 
 export interface AdminNotification {
   id: string;
   type: AdminNotificationType;
   title: string;
   message: string;
-  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document' | 'birthday';
+  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document' | 'birthday' | 'schedule';
   targetId: string;
   applicantName?: string;
   applicantEmail?: string;
@@ -642,7 +647,7 @@ export interface AdminAuditLog {
   adminUserId: string;
   adminName: string;
   action: string;
-  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document' | 'system';
+  targetType: 'student' | 'teacher' | 'admission' | 'payment' | 'document' | 'system' | 'schedule';
   targetId: string;
   targetLabel: string;
   details?: string;
@@ -1176,6 +1181,290 @@ export interface AdminTeacherPromptsOverviewResponse {
   };
   prompts: TeacherClassPromptRecord[];
 }
+
+// ============================================================================
+// Student Enrollment, Teacher Assignment & Class Scheduling Management System
+// ============================================================================
+
+export type ScheduleMeetingPlatform =
+  | 'Google Meet'
+  | 'Zoom'
+  | 'Microsoft Teams'
+  | 'B.H.G Virtual Classroom'
+  | 'Other';
+
+export type ClassScheduleStatus = 'draft' | 'published' | 'cancelled' | 'completed';
+
+export interface StudentSubjectEnrollment {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  studentGradeLevel: string;
+  subjectKey: string;
+  subjectName: string;
+  level: LevelTrack;
+  category: string;
+  programme?: string;
+  businessOption?: string;
+  linkedCourseId: string;
+  status: 'active' | 'removed';
+  assignedByAdminId: string;
+  assignedByAdminName: string;
+  assignedAt: string;
+  updatedAt: string;
+}
+
+export interface TeacherSubjectAssignment {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  teacherEmail: string;
+  subjectKey: string;
+  subjectName: string;
+  level: LevelTrack;
+  category: string;
+  programme?: string;
+  businessOption?: string;
+  linkedCourseId: string;
+  isActive: boolean;
+  assignedByAdminId: string;
+  assignedByAdminName: string;
+  assignedAt: string;
+  updatedAt: string;
+}
+
+export interface ClassScheduleAttachment {
+  id: string;
+  title: string;
+  url?: string;
+  note?: string;
+  addedByUserId: string;
+  addedByName: string;
+  addedAt: string;
+}
+
+export interface ClassScheduleRecord {
+  id: string;
+  level: LevelTrack;
+  className: string;
+  subjectKey: string;
+  subjectName: string;
+  category: string;
+  programme?: string;
+  businessOption?: string;
+  linkedCourseId: string;
+  title: string;
+  description: string;
+  instructions: string;
+  teacherId: string;
+  teacherName: string;
+  teacherEmail: string;
+  scheduledDate: string; // YYYY-MM-DD (Africa/Accra)
+  startTime: string; // HH:mm (24h)
+  endTime: string; // HH:mm (24h)
+  startTimeIso: string;
+  endTimeIso: string;
+  meetingPlatform: ScheduleMeetingPlatform;
+  meetingLink: string;
+  status: ClassScheduleStatus;
+  allowTeacherNotes: boolean;
+  teacherNotes?: string;
+  attachments: ClassScheduleAttachment[];
+  cancellationReason?: string;
+  cancelledAt?: string;
+  previousTeacherIds?: string[];
+  createdByAdminId: string;
+  createdByAdminName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleConflictItem {
+  kind: 'teacher' | 'class' | 'meeting';
+  conflictingScheduleId: string;
+  title: string;
+  subjectName: string;
+  className: string;
+  teacherName: string;
+  scheduledDate: string;
+  startTime: string;
+  endTime: string;
+  reason: string;
+}
+
+export interface ScheduleChangeRequest {
+  id: string;
+  scheduleId: string;
+  scheduleTitle: string;
+  subjectName: string;
+  className: string;
+  teacherId: string;
+  teacherName: string;
+  teacherEmail: string;
+  currentDate: string;
+  currentStartTime: string;
+  currentEndTime: string;
+  requestedDate?: string;
+  requestedStartTime?: string;
+  requestedEndTime?: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'declined';
+  adminResponseNote?: string;
+  resolvedByAdminName?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}
+
+export type ScheduleNotificationType =
+  | 'teacher_assigned'
+  | 'teacher_changed'
+  | 'teacher_removed'
+  | 'lesson_scheduled'
+  | 'lesson_rescheduled'
+  | 'lesson_cancelled'
+  | 'change_requested'
+  | 'change_resolved'
+  | 'enrollment_updated';
+
+export interface ScheduleNotification {
+  id: string;
+  recipientUserId: string;
+  recipientRole: 'admin' | 'instructor' | 'student';
+  type: ScheduleNotificationType;
+  title: string;
+  message: string;
+  scheduleId?: string;
+  subjectKey?: string;
+  subjectName?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface SchedulingCatalogSubject {
+  subjectKey: string;
+  subjectName: string;
+  level: LevelTrack;
+  category: string;
+  programme?: string;
+  businessOption?: string;
+  linkedCourseId: string;
+  sectionLabel: string;
+}
+
+export interface AdminSchedulingStudentRow {
+  id: string;
+  studentCode: string;
+  name: string;
+  email: string;
+  phone?: string;
+  gradeLevel: string;
+  admissionStatus: string;
+  isApproved: boolean;
+  isSuspended: boolean;
+  createdAt: string;
+  enrollments: StudentSubjectEnrollment[];
+}
+
+export interface AdminSchedulingTeacherRow {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  teacherStatus: string;
+  isVerified: boolean;
+  isSuspended: boolean;
+  subjectSpecialization?: string;
+  authorizedSubjects: SchedulingCatalogSubject[];
+  activeAssignments: TeacherSubjectAssignment[];
+  assignedLessonsCount: number;
+  upcomingLessonsCount: number;
+}
+
+export interface AdminSchedulingOverviewResponse {
+  summary: {
+    totalApprovedStudents: number;
+    pendingStudentsCount: number;
+    totalVerifiedTeachers: number;
+    totalAvailableSubjects: number;
+    totalStudentSubjectEnrollments: number;
+    totalScheduledLessons: number;
+    upcomingLessonsCount: number;
+    teachersWithAssignedLessonsCount: number;
+    lessonsRequiringTeacherCount: number;
+    pendingChangeRequestsCount: number;
+  };
+  approvedStudents: AdminSchedulingStudentRow[];
+  pendingStudents: AdminSchedulingStudentRow[];
+  verifiedTeachers: AdminSchedulingTeacherRow[];
+  catalogSubjects: SchedulingCatalogSubject[];
+  studentEnrollments: StudentSubjectEnrollment[];
+  teacherAssignments: TeacherSubjectAssignment[];
+  schedules: Array<
+    ClassScheduleRecord & {
+      enrolledStudentCount: number;
+      enrolledStudents: Array<{ id: string; name: string; email: string; gradeLevel: string }>;
+    }
+  >;
+  changeRequests: ScheduleChangeRequest[];
+  notifications: ScheduleNotification[];
+}
+
+export interface TeacherAssignedClassItem extends ClassScheduleRecord {
+  enrolledStudentCount: number;
+  enrolledStudents: Array<{
+    id: string;
+    studentCode: string;
+    name: string;
+    email: string;
+    gradeLevel: string;
+  }>;
+  isUpcoming: boolean;
+}
+
+export interface TeacherAssignedClassesResponse {
+  teacherId: string;
+  teacherName: string;
+  authorizedSubjects: SchedulingCatalogSubject[];
+  activeSubjectAssignments: TeacherSubjectAssignment[];
+  upcomingClasses: TeacherAssignedClassItem[];
+  previousClasses: TeacherAssignedClassItem[];
+  changeRequests: ScheduleChangeRequest[];
+  notifications: ScheduleNotification[];
+  unreadNotificationCount: number;
+}
+
+export interface StudentMySubjectItem {
+  enrollmentId: string;
+  subjectKey: string;
+  subjectName: string;
+  level: LevelTrack;
+  category: string;
+  programme?: string;
+  businessOption?: string;
+  linkedCourseId: string;
+  assignedAt: string;
+  assignedTeachers: Array<{ id: string; name: string; email: string }>;
+  upcomingLessonsCount: number;
+}
+
+export interface StudentMyScheduleItem extends ClassScheduleRecord {
+  isUpcoming: boolean;
+}
+
+export interface StudentMyAcademicsResponse {
+  studentId: string;
+  studentName: string;
+  gradeLevel: string;
+  isApproved: boolean;
+  mySubjects: StudentMySubjectItem[];
+  mySchedules: StudentMyScheduleItem[];
+  upcomingSchedules: StudentMyScheduleItem[];
+  pastSchedules: StudentMyScheduleItem[];
+  notifications: ScheduleNotification[];
+  unreadNotificationCount: number;
+}
+
 
 
 

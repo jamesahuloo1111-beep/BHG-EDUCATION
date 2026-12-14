@@ -78,6 +78,7 @@ import { TeacherApplicationReviewCard } from '../components/admin/TeacherApplica
 import { AdminExamsPanel } from '../components/admin/AdminExamsPanel';
 import { AdminBirthdaysPanel } from '../components/admin/AdminBirthdaysPanel';
 import { AdminTeacherPromptsPanel } from '../components/admin/AdminTeacherPromptsPanel';
+import { AdminEnrollmentScheduleHub } from '../components/admin/AdminEnrollmentScheduleHub';
 import { BirthdayCelebrationBanner } from '../components/birthdays/BirthdayCelebrationBanner';
 import { SectionErrorBoundary } from '../components/ErrorBoundary';
 import { safeDatetimeLocalValue } from '../lib/errorReporting';
@@ -119,6 +120,7 @@ import type {
 
 type ConsoleTab =
   | 'registration_centre'
+  | 'enrollment_scheduling'
   | 'access'
   | 'directory'
   | 'teacher_apps'
@@ -143,6 +145,7 @@ export const AdminConsolePage: React.FC = () => {
     const allowedTabs: ConsoleTab[] = isAdmin
       ? [
           'registration_centre',
+          'enrollment_scheduling',
           'access',
           'directory',
           'teacher_apps',
@@ -1724,6 +1727,11 @@ export const AdminConsolePage: React.FC = () => {
                       }`,
                       icon: Users,
                     } as const,
+                    {
+                      id: 'enrollment_scheduling',
+                      label: 'Enrollment, Teachers & Schedules',
+                      icon: Calendar,
+                    } as const,
                   ]
                 : []),
               ...(isAdmin ? [{ id: 'access', label: 'Student Subject Access', icon: ShieldCheck } as const] : []),
@@ -1771,6 +1779,12 @@ export const AdminConsolePage: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {tab === 'enrollment_scheduling' && isAdmin && (
+          <SectionErrorBoundary sectionName="Enrollment, Teacher Assignment & Class Scheduling">
+            <AdminEnrollmentScheduleHub />
+          </SectionErrorBoundary>
+        )}
 
         {tab === 'registration_centre' && isAdmin && (
           registrationCentre ? (
