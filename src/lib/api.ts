@@ -263,6 +263,8 @@ export const api = {
     parentContact?: string;
     dateOfBirth?: string;
     birthdayVisibility?: boolean;
+    tuitionPackageId?: string;
+    selectedSubjects?: string[];
     role: 'student' | 'instructor';
     subjectSpecialization?: string;
     assignedSubjects?: TeacherAssignedSubject[];
@@ -1912,6 +1914,39 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify(body),
+      }
+    ),
+
+  recordManualStudentPayment: (
+    studentId: string,
+    body: {
+      amountGhs: number;
+      paymentMethod: PaymentMethod;
+      transactionRef?: string;
+      paymentDate?: string;
+      packageId?: string;
+      payerPhone?: string;
+      paymentNotes?: string;
+      decision?: 'approve' | 'reject';
+    }
+  ) =>
+    apiFetch<{ payment: PaymentTransaction; student: ManagedStudentRecord }>(
+      `/api/admin/user-management/students/${encodeURIComponent(studentId)}/manual-payment`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+
+  approveStudentSelectedSubjects: (studentId: string) =>
+    apiFetch<{
+      student: ManagedStudentRecord;
+      addedSubjects: string[];
+      unmatchedSubjects: string[];
+    }>(
+      `/api/admin/user-management/students/${encodeURIComponent(studentId)}/approve-selected-subjects`,
+      {
+        method: 'POST',
       }
     ),
 

@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CreditCard,
   Edit3,
   Eye,
   Filter,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Sparkles,
   UserCheck,
   Users,
   X,
@@ -27,8 +29,10 @@ import { api } from '../../lib/api';
 import type {
   AdminUserManagementOverviewResponse,
   ManagedStudentRecord,
+  PaymentMethod,
   SchedulingCatalogSubject,
   ShsProgramme,
+  StudentActivationStage,
   StudentAdmissionStatus,
   StudentApprovalCategory,
   StudentPackageStatus,
@@ -99,12 +103,52 @@ const APPROVAL_CATEGORY_META: Record<
   },
 };
 
+const ACTIVATION_STAGE_META: Record<
+  StudentActivationStage,
+  { shortLabel: string; badgeClass: string }
+> = {
+  pending_approval: {
+    shortLabel: 'Stage 1 · Pending Approval',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  approved_awaiting_payment: {
+    shortLabel: 'Stage 2 · Awaiting Payment',
+    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  },
+  payment_verified_awaiting_subjects: {
+    shortLabel: 'Stage 3 · Awaiting Subjects',
+    badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+  },
+  active: {
+    shortLabel: 'Stage 5 · Active Account',
+    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+  },
+  rejected: {
+    shortLabel: 'Rejected',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+  },
+  suspended: {
+    shortLabel: 'Suspended',
+    badgeClass: 'bg-orange-50 text-orange-800 border-orange-200',
+  },
+};
+
+const MANUAL_PAYMENT_METHODS: PaymentMethod[] = [
+  'MTN Mobile Money',
+  'Telecel Cash',
+  'AT Money',
+  'Card / Bank Transfer',
+  'Cash / Office Payment',
+  'Other',
+];
+
 interface AdminStudentManagementPanelProps {
   data: AdminUserManagementOverviewResponse | null;
   loading: boolean;
   onRefresh: () => Promise<void> | void;
   initialCategory?: 'all' | StudentApprovalCategory;
   initialPackageFilter?: 'all' | StudentPackageStatus;
+  initialActivationStage?: 'all' | StudentActivationStage;
   filterNonce?: number;
 }
 
@@ -116,6 +160,7 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
   onRefresh,
   initialCategory = 'all',
   initialPackageFilter = 'all',
+  initialActivationStage = 'all',
   filterNonce = 0,
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<'all' | StudentApprovalCategory>(
@@ -124,6 +169,9 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
   const [packageFilter, setPackageFilter] = useState<'all' | StudentPackageStatus>(
     initialPackageFilter
   );
+  const [activationStageFilter, setActivationStageFilter] = useState<
+    'all' | StudentActivationStage
+  >(initialActivationStage);
   const [levelFilter, setLevelFilter] = useState<string>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -170,11 +218,26 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
     reason: string;
   } | null>(null);
 
+  const [manualPaymentStudent, setManualPaymentStudent] = useState<ManagedStudentRecord | null>(
+    null
+  );
+  const [manualPaymentForm, setManualPaymentForm] = useState({
+    amountGhs: '250',
+    paymentMethod: 'MTN Mobile Money' as PaymentMethod,
+    transactionRef: '',
+    paymentDate: new Date().toISOString().slice(0, 10),
+    packageId: '',
+    payerPhone: '',
+    notes: '',
+    decision: 'approve' as 'approve' | 'reject',
+  });
+
   useEffect(() => {
     setCategoryFilter(initialCategory);
     setPackageFilter(initialPackageFilter);
+    setActivationStageFilter(initialActivationStage);
     setPage(1);
-  }, [initialCategory, initialPackageFilter, filterNonce]);
+  }, [initialCategory, initialPackageFilter, initialActivationStage, filterNonce]);
 
   const students = data?.students ?? [];
   const standaloneAdmissions = data?.standaloneAdmissions ?? [];
@@ -182,9 +245,21 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
   const packages = data?.packages ?? [];
 
   const categoryCounts = useMemo(() => {
-    const counts = { all: students.length, pending: 0, approved: 0, rejected: 0, suspended: 0 };
+    const counts = {
+      all: students.length,
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      suspended: 0,
+      active: 0,
+      awaitingPayment: 0,
+      awaitingSubjects: 0,
+    };
     for (const s of students) {
       counts[s.approvalCategory] += 1;
+      if (s.activationStage === 'active') counts.active += 1;
+      if (s.activationStage === 'approved_awaiting_payment') counts.awaitingPayment += 1;
+      if (s.activationStage === 'payment_verified_awaiting_subjects') counts.awaitingSubjects += 1;
     }
     return counts;
   }, [students]);
@@ -193,6 +268,9 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
     const q = searchQuery.trim().toLowerCase();
     return students.filter((s) => {
       if (categoryFilter !== 'all' && s.approvalCategory !== categoryFilter) return false;
+      if (activationStageFilter !== 'all' && s.activationStage !== activationStageFilter) {
+        return false;
+      }
       if (packageFilter !== 'all' && s.packageStatus !== packageFilter) return false;
       if (levelFilter !== 'all' && s.academicCategory !== levelFilter && s.gradeLevel !== levelFilter) {
         return false;
@@ -204,12 +282,20 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
         return false;
       }
       if (q) {
-        const hay = `${s.name} ${s.email} ${s.phone || ''} ${s.studentCode} ${s.gradeLevel}`.toLowerCase();
+        const hay = `${s.name} ${s.email} ${s.phone || ''} ${s.studentCode} ${s.gradeLevel} ${s.tuitionPackageName || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [students, categoryFilter, packageFilter, levelFilter, subjectFilter, searchQuery]);
+  }, [
+    students,
+    categoryFilter,
+    activationStageFilter,
+    packageFilter,
+    levelFilter,
+    subjectFilter,
+    searchQuery,
+  ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -262,11 +348,85 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
       await onRefresh();
       showSuccess(
         action === 'approve'
-          ? `${student.name} has been approved and moved to Approved Students. Learning package remains separate until activated.`
+          ? `${student.name} has been approved and moved to Approved Students (Stage 2: Awaiting Payment Verification & Subject Allocation).`
           : `${student.name} has been reinstated to Approved Students.`
       );
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to update student status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApproveSelectedSubjects = async (student: ManagedStudentRecord) => {
+    setBusyId(student.id);
+    setFeedback(null);
+    try {
+      const res = await api.approveStudentSelectedSubjects(student.id);
+      await onRefresh();
+      const addedCount = res.addedSubjects.length;
+      showSuccess(
+        `Approved ${addedCount} registration-selected subject${addedCount === 1 ? '' : 's'} for ${student.name}.${
+          res.student.isAccountActive
+            ? ' Account is now fully Active.'
+            : ` Current status: ${res.student.activationStageLabel}.`
+        }`
+      );
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to approve student-selected subjects.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openManualPaymentModal = (student: ManagedStudentRecord) => {
+    const matchedPkg =
+      packages.find((p) => p.id === student.tuitionPackageId) ||
+      packages.find((p) => p.name === student.tuitionPackageName) ||
+      packages[0];
+    setManualPaymentStudent(student);
+    setManualPaymentForm({
+      amountGhs: matchedPkg ? String(matchedPkg.priceGhs) : '250',
+      paymentMethod: 'MTN Mobile Money',
+      transactionRef: '',
+      paymentDate: new Date().toISOString().slice(0, 10),
+      packageId: matchedPkg?.id || '',
+      payerPhone: student.phone || student.parentContact || '',
+      notes: '',
+      decision: 'approve',
+    });
+  };
+
+  const handleSubmitManualPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualPaymentStudent) return;
+    const numericAmount = Number(manualPaymentForm.amountGhs);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      showError('Please enter a valid payment amount in GHS greater than 0.');
+      return;
+    }
+    setBusyId(manualPaymentStudent.id);
+    setFeedback(null);
+    try {
+      const res = await api.recordManualStudentPayment(manualPaymentStudent.id, {
+        amountGhs: numericAmount,
+        paymentMethod: manualPaymentForm.paymentMethod,
+        transactionRef: manualPaymentForm.transactionRef.trim(),
+        paymentDate: manualPaymentForm.paymentDate || undefined,
+        packageId: manualPaymentForm.packageId || undefined,
+        payerPhone: manualPaymentForm.payerPhone.trim() || undefined,
+        paymentNotes: manualPaymentForm.notes.trim() || undefined,
+        decision: manualPaymentForm.decision,
+      });
+      await onRefresh();
+      showSuccess(
+        manualPaymentForm.decision === 'approve'
+          ? `Verified ${manualPaymentForm.paymentMethod} payment (GHS ${numericAmount}, Ref: ${res.payment.transactionRef}) for ${manualPaymentStudent.name}. Status: ${res.student.activationStageLabel}.`
+          : `Recorded rejected payment (Ref: ${res.payment.transactionRef}) for ${manualPaymentStudent.name}.`
+      );
+      setManualPaymentStudent(null);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Failed to record manual payment.');
     } finally {
       setBusyId(null);
     }
@@ -510,24 +670,76 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
           </div>
         )}
 
-        {/* Category Tabs */}
-        <div className="flex flex-wrap gap-2 mb-4">
+        {/* Primary Section Tabs (Applications vs Approved Students vs Lifecycle Stages) */}
+        <div className="flex flex-wrap gap-2 mb-3">
           {(
             [
-              { id: 'all', label: 'All Students', count: categoryCounts.all },
-              { id: 'pending', label: 'Pending Approval', count: categoryCounts.pending },
-              { id: 'approved', label: 'Approved Students', count: categoryCounts.approved },
-              { id: 'rejected', label: 'Rejected Applications', count: categoryCounts.rejected },
-              { id: 'suspended', label: 'Suspended Students', count: categoryCounts.suspended },
-            ] as const
+              {
+                id: 'pending',
+                label: 'Student Applications (Pending)',
+                count: categoryCounts.pending,
+                cat: 'pending' as const,
+                stage: 'all' as const,
+              },
+              {
+                id: 'approved',
+                label: 'Approved Students',
+                count: categoryCounts.approved,
+                cat: 'approved' as const,
+                stage: 'all' as const,
+              },
+              {
+                id: 'active',
+                label: 'Active Students',
+                count: categoryCounts.active,
+                cat: 'approved' as const,
+                stage: 'active' as const,
+              },
+              {
+                id: 'awaiting_payment',
+                label: 'Awaiting Payment',
+                count: categoryCounts.awaitingPayment,
+                cat: 'approved' as const,
+                stage: 'approved_awaiting_payment' as const,
+              },
+              {
+                id: 'awaiting_subjects',
+                label: 'Awaiting Subjects',
+                count: categoryCounts.awaitingSubjects,
+                cat: 'approved' as const,
+                stage: 'payment_verified_awaiting_subjects' as const,
+              },
+              {
+                id: 'all',
+                label: 'All Students',
+                count: categoryCounts.all,
+                cat: 'all' as const,
+                stage: 'all' as const,
+              },
+              {
+                id: 'rejected',
+                label: 'Rejected',
+                count: categoryCounts.rejected,
+                cat: 'rejected' as const,
+                stage: 'all' as const,
+              },
+              {
+                id: 'suspended',
+                label: 'Suspended',
+                count: categoryCounts.suspended,
+                cat: 'suspended' as const,
+                stage: 'all' as const,
+              },
+            ]
           ).map((tab) => {
-            const active = categoryFilter === tab.id;
+            const active = categoryFilter === tab.cat && activationStageFilter === tab.stage;
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setCategoryFilter(tab.id);
+                  setCategoryFilter(tab.cat);
+                  setActivationStageFilter(tab.stage);
                   setPage(1);
                 }}
                 className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
@@ -633,8 +845,12 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
           paginatedStudents.map((student) => {
             const approvalMeta = APPROVAL_CATEGORY_META[student.approvalCategory];
             const pkgMeta = PACKAGE_STATUS_META[student.packageStatus];
+            const stageMeta =
+              ACTIVATION_STAGE_META[student.activationStage] ||
+              ACTIVATION_STAGE_META.pending_approval;
             const isApproved = student.approvalCategory === 'approved';
             const isBusy = busyId === student.id;
+            const selectedRegSubjects = student.selectedSubjects || [];
 
             return (
               <div
@@ -642,8 +858,8 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                 className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs hover:border-slate-300 transition-colors"
               >
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                  {/* Left: Identity & Academic Info */}
-                  <div className="space-y-2 min-w-0 flex-1">
+                  {/* Left: Identity, 5-Stage Status, Package & Subjects */}
+                  <div className="space-y-2.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-sm sm:text-base font-bold text-brand-navy">
                         {student.name}
@@ -652,14 +868,19 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                         {student.studentCode}
                       </span>
                       <span
-                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${approvalMeta.badgeClass}`}
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${stageMeta.badgeClass}`}
+                      >
+                        {stageMeta.shortLabel}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${approvalMeta.badgeClass}`}
                       >
                         {approvalMeta.label}
                       </span>
                       <span
-                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${pkgMeta.badgeClass}`}
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${pkgMeta.badgeClass}`}
                       >
-                        Package: {pkgMeta.label}
+                        Payment / Pkg: {student.isPaymentVerified ? 'Verified' : pkgMeta.label}
                         {student.tuitionPackageName ? ` · ${student.tuitionPackageName}` : ''}
                       </span>
                     </div>
@@ -680,24 +901,62 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                         {student.shsProgramme ? ` (${student.shsProgramme})` : ''}
                       </span>
                       <span className="text-slate-500">
-                        Applied:{' '}
+                        Registered:{' '}
                         {new Date(student.applicationDate).toLocaleDateString('en-GB', {
                           day: '2-digit',
                           month: 'short',
                           year: 'numeric',
                         })}
                       </span>
+                      {student.verifiedPaymentsCount > 0 && (
+                        <span className="text-emerald-700 font-semibold">
+                          {student.verifiedPaymentsCount} Verified Payment
+                          {student.verifiedPaymentsCount === 1 ? '' : 's'}
+                        </span>
+                      )}
                     </div>
 
+                    {/* Registration-Selected Subjects */}
+                    {selectedRegSubjects.length > 0 && (
+                      <div className="rounded-xl bg-amber-50/60 border border-amber-200/80 px-3 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                          <span className="text-[11px] font-bold text-amber-900">
+                            Selected During Registration ({selectedRegSubjects.length}):
+                          </span>
+                          {isApproved && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleApproveSelectedSubjects(student)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-brand-navy text-white text-[11px] font-semibold hover:bg-brand-gold transition-colors disabled:opacity-50"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              Approve Selected Subjects
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedRegSubjects.map((subj) => (
+                            <span
+                              key={subj}
+                              className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-white text-amber-950 border border-amber-200"
+                            >
+                              {subj}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Assigned Subjects */}
-                    <div className="pt-1">
+                    <div>
                       <div className="text-[11px] font-semibold text-slate-500 mb-1">
-                        Assigned Subjects ({student.assignedSubjects.length}):
+                        Allocated Subjects ({student.assignedSubjects.length}):
                       </div>
                       {student.assignedSubjects.length === 0 ? (
                         <span className="text-xs text-slate-400 italic">
                           {isApproved
-                            ? 'No subjects allocated yet — click Assign Subjects.'
+                            ? 'No subjects allocated yet — click Assign Subjects or Approve Selected Subjects.'
                             : 'Approve student first to allocate subjects.'}
                         </span>
                       ) : (
@@ -771,6 +1030,21 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                         Suspend
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      disabled={isBusy || !isApproved}
+                      title={
+                        isApproved
+                          ? 'Record and verify a direct Mobile Money, Bank Transfer, or Cash payment'
+                          : 'Approve student first before verifying payments'
+                      }
+                      onClick={() => openManualPaymentModal(student)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 disabled:opacity-40"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      Verify Payment
+                    </button>
 
                     <button
                       type="button"
@@ -1394,18 +1668,17 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                   </strong>
                 </div>
                 <div>
-                  <span className="text-slate-500">Approval Status:</span>{' '}
-                  <strong className="text-brand-navy">
-                    {APPROVAL_CATEGORY_META[profileStudent.approvalCategory].label}
-                  </strong>
+                  <span className="text-slate-500">5-Stage Account Status:</span>{' '}
+                  <strong className="text-brand-navy">{profileStudent.activationStageLabel}</strong>
                 </div>
                 <div>
-                  <span className="text-slate-500">Package Status:</span>{' '}
+                  <span className="text-slate-500">Learning Package:</span>{' '}
                   <strong className="text-brand-navy">
-                    {PACKAGE_STATUS_META[profileStudent.packageStatus].label}
-                    {profileStudent.tuitionPackageName
-                      ? ` (${profileStudent.tuitionPackageName})`
-                      : ''}
+                    {profileStudent.tuitionPackageName || 'Not Selected'} (
+                    {profileStudent.isPaymentVerified
+                      ? 'Payment Verified'
+                      : PACKAGE_STATUS_META[profileStudent.packageStatus].label}
+                    )
                   </strong>
                 </div>
                 {profileStudent.dateOfBirth && (
@@ -1422,6 +1695,24 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                 )}
               </div>
 
+              {(profileStudent.selectedSubjects || []).length > 0 && (
+                <div>
+                  <h4 className="font-bold text-brand-navy mb-2">
+                    Subjects Selected During Registration ({profileStudent.selectedSubjects.length})
+                  </h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {profileStudent.selectedSubjects.map((subj) => (
+                      <span
+                        key={subj}
+                        className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-medium"
+                      >
+                        {subj}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <h4 className="font-bold text-brand-navy mb-2">
                   Allocated Subjects ({profileStudent.assignedSubjects.length})
@@ -1437,6 +1728,83 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
                       >
                         {sub.subjectName} · {sub.level}
                       </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Payment History */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h4 className="font-bold text-brand-navy flex items-center gap-1.5">
+                    <CreditCard className="w-3.5 h-3.5 text-brand-gold" />
+                    Payment Verification History ({(profileStudent.payments || []).length})
+                  </h4>
+                  {profileStudent.approvalCategory === 'approved' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = profileStudent;
+                        setProfileStudent(null);
+                        openManualPaymentModal(target);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-semibold hover:bg-teal-700"
+                    >
+                      <CreditCard className="w-3 h-3" />
+                      Record Manual Payment
+                    </button>
+                  )}
+                </div>
+                {(profileStudent.payments || []).length === 0 ? (
+                  <p className="text-slate-500">
+                    No online or manual payments recorded yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {(profileStudent.payments || []).map((pmt) => (
+                      <div
+                        key={pmt.id}
+                        className="border border-slate-200 rounded-xl p-2.5 bg-white flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-brand-navy">
+                              GHS {pmt.priceGhs} · {pmt.paymentMethod}
+                            </span>
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                              {pmt.paymentSource === 'manual_admin'
+                                ? 'Manual Admin Verification'
+                                : 'Online Portal'}
+                            </span>
+                          </div>
+                          <div className="text-slate-600 mt-0.5">
+                            {pmt.packageName} · Ref:{' '}
+                            <span className="font-mono">{pmt.transactionRef}</span>
+                          </div>
+                          {pmt.paymentNotes && (
+                            <div className="text-slate-500 mt-0.5">Note: {pmt.paymentNotes}</div>
+                          )}
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            Date: {pmt.paymentDate || new Date(pmt.createdAt).toLocaleDateString('en-GB')}
+                            {pmt.recordedByAdminName ? ` · Verified by ${pmt.recordedByAdminName}` : ''}
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                            pmt.status === 'verified'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : pmt.status === 'rejected'
+                                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
+                        >
+                          {pmt.status === 'verified'
+                            ? 'Verified'
+                            : pmt.status === 'rejected'
+                              ? 'Rejected'
+                              : 'Pending'}
+                        </span>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -1483,6 +1851,213 @@ export const AdminStudentManagementPanel: React.FC<AdminStudentManagementPanelPr
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal: Manual Payment Recording & Verification */}
+      {manualPaymentStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSubmitManualPayment}
+            className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-xl text-xs"
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-brand-navy flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-teal-600" />
+                  Record &amp; Verify Manual Payment — {manualPaymentStudent.name}
+                </h3>
+                <p className="text-slate-500 mt-0.5">
+                  Verify direct Mobile Money, Bank Transfer, or Cash payments made outside the website. Persisted identically to online payments.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualPaymentStudent(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Learning Package
+                </label>
+                <select
+                  value={manualPaymentForm.packageId}
+                  onChange={(e) => {
+                    const pkg = packages.find((p) => p.id === e.target.value);
+                    setManualPaymentForm({
+                      ...manualPaymentForm,
+                      packageId: e.target.value,
+                      amountGhs: pkg ? String(pkg.priceGhs) : manualPaymentForm.amountGhs,
+                    });
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                >
+                  <option value="">Manual Tuition Package (Custom)</option>
+                  {packages.map((pkg) => (
+                    <option key={pkg.id} value={pkg.id}>
+                      {pkg.name} — GHS {pkg.priceGhs} ({pkg.track})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Amount Paid (GHS) *
+                </label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  step="0.01"
+                  value={manualPaymentForm.amountGhs}
+                  onChange={(e) =>
+                    setManualPaymentForm({ ...manualPaymentForm, amountGhs: e.target.value })
+                  }
+                  placeholder="e.g. 250"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Payment Method *
+                </label>
+                <select
+                  value={manualPaymentForm.paymentMethod}
+                  onChange={(e) =>
+                    setManualPaymentForm({
+                      ...manualPaymentForm,
+                      paymentMethod: e.target.value as PaymentMethod,
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                >
+                  {MANUAL_PAYMENT_METHODS.map((method) => (
+                    <option key={method} value={method}>
+                      {method}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Transaction / Receipt Reference *
+                </label>
+                <input
+                  required
+                  type="text"
+                  value={manualPaymentForm.transactionRef}
+                  onChange={(e) =>
+                    setManualPaymentForm({
+                      ...manualPaymentForm,
+                      transactionRef: e.target.value,
+                    })
+                  }
+                  placeholder="e.g. MOMO-4928173 or RCPT-041"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Payment Date</label>
+                <input
+                  type="date"
+                  value={manualPaymentForm.paymentDate}
+                  onChange={(e) =>
+                    setManualPaymentForm({ ...manualPaymentForm, paymentDate: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Payer Phone / Account (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={manualPaymentForm.payerPhone}
+                  onChange={(e) =>
+                    setManualPaymentForm({ ...manualPaymentForm, payerPhone: e.target.value })
+                  }
+                  placeholder="e.g. 0244 000 000"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Verification Decision *
+                </label>
+                <select
+                  value={manualPaymentForm.decision}
+                  onChange={(e) =>
+                    setManualPaymentForm({
+                      ...manualPaymentForm,
+                      decision: e.target.value as 'approve' | 'reject',
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                >
+                  <option value="approve">Approve &amp; Verify Payment</option>
+                  <option value="reject">Reject Payment Record</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Verification Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={manualPaymentForm.notes}
+                  onChange={(e) =>
+                    setManualPaymentForm({ ...manualPaymentForm, notes: e.target.value })
+                  }
+                  placeholder="e.g. Confirmed MTN MoMo SMS receipt from parent to office line 0205103678."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="sm:col-span-2 rounded-xl bg-slate-50 border border-slate-200 p-3 text-[11px] text-slate-600">
+                <strong>5-Stage Activation Check:</strong>{' '}
+                {manualPaymentStudent.assignedSubjects.length > 0
+                  ? `This student already has ${manualPaymentStudent.assignedSubjects.length} subject${manualPaymentStudent.assignedSubjects.length === 1 ? '' : 's'} allocated — approving this payment will immediately activate their account (Stage 5).`
+                  : 'Approving this payment advances the student to Stage 3 (Payment Verified – Awaiting Subject Allocation). Learning access unlocks once subjects are assigned.'}
+              </div>
+            </div>
+
+            <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setManualPaymentStudent(null)}
+                className="px-3.5 py-2 font-semibold rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busyId === manualPaymentStudent.id}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 font-semibold rounded-xl text-white disabled:opacity-50 ${
+                  manualPaymentForm.decision === 'approve'
+                    ? 'bg-teal-600 hover:bg-teal-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {manualPaymentForm.decision === 'approve'
+                  ? 'Approve & Verify Payment'
+                  : 'Record Rejected Payment'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

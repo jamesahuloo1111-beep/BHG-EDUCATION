@@ -180,6 +180,14 @@ export type StudentPackageStatus =
   | 'expired'
   | 'suspended';
 
+export type StudentActivationStage =
+  | 'pending_approval'
+  | 'approved_awaiting_payment'
+  | 'payment_verified_awaiting_subjects'
+  | 'active'
+  | 'rejected'
+  | 'suspended';
+
 export interface PublicUser {
   id: string;
   studentCode?: string;
@@ -201,6 +209,11 @@ export interface PublicUser {
   packageExpiresAt?: string;
   packageUpdatedAt?: string;
   admissionStatus?: StudentAdmissionStatus;
+  activationStage?: StudentActivationStage;
+  activationStageLabel?: string;
+  activationStepNumber?: number;
+  isAccountActive?: boolean;
+  isPaymentVerified?: boolean;
   approvalRejectionReason?: string;
   approvedAt?: string;
   approvedBy?: string;
@@ -336,7 +349,13 @@ export interface ExamDate {
   updatedAt: string;
 }
 
-export type PaymentMethod = 'MTN Mobile Money' | 'Telecel Cash' | 'AT Money' | 'Card / Bank Transfer';
+export type PaymentMethod =
+  | 'MTN Mobile Money'
+  | 'Telecel Cash'
+  | 'AT Money'
+  | 'Card / Bank Transfer'
+  | 'Cash / Office Payment'
+  | 'Other';
 export type PaymentStatus = 'pending_verification' | 'verified' | 'rejected';
 
 export interface PaymentTransaction {
@@ -354,6 +373,11 @@ export interface PaymentTransaction {
   selectedElectives: string[];
   courseIds: string[];
   status: PaymentStatus;
+  paymentSource?: 'online' | 'manual_admin';
+  paymentDate?: string;
+  recordedByAdminId?: string;
+  recordedByAdminName?: string;
+  paymentNotes?: string;
   adminNote?: string;
   createdAt: string;
   verifiedAt?: string;
@@ -1484,9 +1508,17 @@ export interface StudentMyAcademicsResponse {
   isApproved: boolean;
   admissionStatus: StudentAdmissionStatus;
   packageStatus: StudentPackageStatus;
+  activationStage: StudentActivationStage;
+  activationStepNumber: number;
+  activationStageLabel: string;
+  isAccountActive: boolean;
+  isPaymentVerified: boolean;
+  blockingReason?: string;
+  selectedSubjects: string[];
   tuitionPackageId?: string;
   tuitionPackageName?: string;
   packageExpiresAt?: string;
+  payments: PaymentTransaction[];
   mySubjects: StudentMySubjectItem[];
   mySchedules: StudentMyScheduleItem[];
   upcomingSchedules: StudentMyScheduleItem[];
@@ -1507,6 +1539,9 @@ export interface AdminUserManagementLiveStats {
     totalRegistered: number;
     totalPending: number;
     totalApproved: number;
+    totalActive: number;
+    awaitingPayment: number;
+    awaitingSubjectAllocation: number;
     totalRejected: number;
     totalSuspended: number;
     totalActivePackage: number;
@@ -1518,6 +1553,12 @@ export interface AdminUserManagementLiveStats {
     totalRejected: number;
     totalSuspended: number;
     totalWithActiveAssignments: number;
+  };
+  academics: {
+    totalSubjectsAllocated: number;
+    totalVerifiedPayments: number;
+    totalPendingPayments: number;
+    totalScheduledLessons: number;
   };
 }
 
@@ -1535,6 +1576,11 @@ export interface ManagedStudentRecord {
   applicationDate: string;
   admissionStatus: StudentAdmissionStatus;
   approvalCategory: StudentApprovalCategory;
+  activationStage: StudentActivationStage;
+  activationStageLabel: string;
+  activationStepNumber: number;
+  isAccountActive: boolean;
+  isPaymentVerified: boolean;
   approvalRejectionReason?: string;
   suspensionReason?: string;
   approvedAt?: string;
@@ -1545,8 +1591,11 @@ export interface ManagedStudentRecord {
   tuitionPackageName?: string;
   packageExpiresAt?: string;
   packageUpdatedAt?: string;
+  selectedSubjects: string[];
   assignedSubjects: StudentSubjectEnrollment[];
   paymentsCount: number;
+  verifiedPaymentsCount: number;
+  payments: PaymentTransaction[];
   latestPaymentRef?: string;
   latestPaymentStatus?: PaymentTransaction['status'];
   auditHistory: AdminAuditLog[];
@@ -1583,6 +1632,7 @@ export interface ManagedTeacherRecord {
   assignedLessons: ClassScheduleRecord[];
   assignedLessonsCount: number;
   upcomingLessonsCount: number;
+  availabilitySummary: string;
   auditHistory: AdminAuditLog[];
 }
 

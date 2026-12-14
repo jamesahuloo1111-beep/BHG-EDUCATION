@@ -174,6 +174,7 @@ export const StudentPortalPage: React.FC = () => {
       : 0;
   const certificatesCount = safeEnrollments.filter((e) => Boolean(e?.certificateId)).length;
   const isStaff = user.role === 'admin' || user.role === 'instructor';
+  const isStudentAccountActive = isStaff || Boolean(user.isAccountActive);
 
   const studentTrack = user.role === 'student' ? resolveUserTrack(user.gradeLevel) : null;
   const visibleCourses = studentTrack ? courses.filter((c) => c.level === studentTrack) : courses;
@@ -202,6 +203,16 @@ export const StudentPortalPage: React.FC = () => {
             <h1 className="font-serif text-3xl md:text-4xl font-bold text-brand-navy">
               Welcome, {user.name}
             </h1>
+            {!isStaff && user.activationStageLabel && (
+              <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border bg-white text-brand-navy border-brand-navy/15">
+                {isStudentAccountActive ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                )}
+                {user.activationStageLabel}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -265,7 +276,7 @@ export const StudentPortalPage: React.FC = () => {
         )}
 
         {/* Upcoming Scheduled B.H.G Virtual Classrooms (Ghana Time GMT) */}
-        {virtualClassrooms.length > 0 && (
+        {isStudentAccountActive && virtualClassrooms.length > 0 && (
           <section className="bg-white rounded-xl border border-brand-navy/15 p-6 space-y-4 no-print">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -367,7 +378,7 @@ export const StudentPortalPage: React.FC = () => {
         )}
 
         {/* Scheduled Live Virtual Classroom Reminders */}
-        {reminders.length > 0 && (
+        {isStudentAccountActive && reminders.length > 0 && (
           <section className="bg-white rounded-xl border border-brand-gold/40 p-6 space-y-4 no-print">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -593,7 +604,7 @@ export const StudentPortalPage: React.FC = () => {
 
             <div className="divide-y divide-brand-navy/10">
               {visibleCourses.map((c) => {
-                const granted = user.grantedCourseIds?.includes(c.id);
+                const granted = isStudentAccountActive && Boolean(user.grantedCourseIds?.includes(c.id));
                 const rec = user.subjectAccess?.[c.id];
                 const isPending = !granted && rec?.status === 'pending';
                 const cat = getCourseCategory(c);
@@ -623,17 +634,18 @@ export const StudentPortalPage: React.FC = () => {
                         >
                           <CheckCircle2 className="w-4 h-4" /> Access Granted · Open Course
                         </Link>
+                      ) : !isStudentAccountActive ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+                          <Lock className="w-3.5 h-3.5" /> {user.activationStageLabel || 'Account Not Activated'}
+                        </span>
                       ) : isPending ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
                           <Clock className="w-4 h-4" /> Package Pending Approval
                         </span>
                       ) : (
-                        <a
-                          href="#tuition-packages"
-                          className="inline-flex items-center gap-1.5 bg-brand-navy hover:bg-brand-gold text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors"
-                        >
-                          <Lock className="w-3.5 h-3.5" /> Select Monthly Package
-                        </a>
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                          <Lock className="w-3.5 h-3.5" /> Not Allocated to Your Account
+                        </span>
                       )}
                     </div>
                   </div>

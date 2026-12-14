@@ -46,9 +46,11 @@ import { registerOnlineExamRoutes } from './src/server/exams.ts';
 import { parseDateOfBirthInput, registerBirthdayRoutes } from './src/server/birthdays.ts';
 import { registerTeacherClassPromptRoutes } from './src/server/teacherClassPrompts.ts';
 import {
+  computeStudentActivationState,
   createNotification,
   isStudentApproved,
   registerClassSchedulingRoutes,
+  syncStudentLegacyFields,
 } from './src/server/classScheduling.ts';
 import { registerUserManagementRoutes } from './src/server/userManagement.ts';
 import { attachClassroomSignaling } from './src/server/signaling.ts';
@@ -403,6 +405,16 @@ function hasCourseAccess(
   if (!user) return false;
   if (resolveUserTrack(user.gradeLevel) !== course.level) {
     return false;
+  }
+  const activation = computeStudentActivationState(db, user);
+  if (!activation.isAccountActive) {
+    return false;
+  }
+  const hasActiveSubjectAllocation = db.studentSubjectEnrollments.some(
+    (e) => e.studentId === user.id && e.status === 'active' && e.linkedCourseId === courseId
+  );
+  if (hasActiveSubjectAllocation) {
+    return true;
   }
   return Array.isArray(user.grantedCourseIds) && user.grantedCourseIds.includes(courseId);
 }
@@ -811,6 +823,18 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     if (pub.role === 'instructor') {
       const resolved = resolveTeacherAssignedSubjects(pub, courses);
       pub.assignedSubjects = resolved;
+    } else if (pub.role === 'student') {
+      const db = getDb();
+      const activation = computeStudentActivationState(db, user);
+      pub.packageStatus = activation.packageStatus;
+      pub.activationStage = activation.stage;
+      pub.activationStageLabel = activation.label;
+      pub.activationStepNumber = activation.stepNumber;
+      pub.isAccountActive = activation.isAccountActive;
+      pub.isPaymentVerified = activation.isPaymentVerified;
+      if (!activation.isAccountActive) {
+        pub.grantedCourseIds = [];
+      }
     }
     return pub;
   }
@@ -941,6 +965,19 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         ? `BHG-STU-${new Date().getFullYear()}-${crypto.randomInt(1000, 9999)}`
         : undefined;
 
+    const requestedPackageId = sanitizeText(req.body?.tuitionPackageId, 50);
+    const matchedPackage = requestedRole === 'student' && requestedPackageId ? getPackageById(requestedPackageId) : undefined;
+    const requestedStudentSubjects =
+      requestedRole === 'student' && Array.isArray(req.body?.selectedSubjects)
+        ? Array.from(
+            new Set(
+              (req.body.selectedSubjects as unknown[])
+                .map((s) => sanitizeText(s, 100))
+                .filter(Boolean)
+            )
+          ).slice(0, 15)
+        : undefined;
+
     const newUser = {
       id: newUserId,
       studentCode,
@@ -953,6 +990,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
         requestedRole === 'student' && resolvedTrack === 'SHS / WASSCE' ? shsProgramme || 'Science' : undefined,
       subjectSpecialization: derivedSpec,
       assignedSubjects: requestedRole === 'instructor' && sanitizedSubjects.length > 0 ? sanitizedSubjects : undefined,
+      selectedSubjects:
+        requestedRole === 'student' && requestedStudentSubjects && requestedStudentSubjects.length > 0
+          ? requestedStudentSubjects
+          : undefined,
+      tuitionPackageId: matchedPackage?.id,
+      tuitionPackageName: matchedPackage?.name,
       teacherStatus: requestedRole === 'instructor' ? ('Pending Verification' as TeacherVerificationStatus) : undefined,
       admissionStatus: requestedRole === 'student' ? ('pending_review' as const) : undefined,
       packageStatus: requestedRole === 'student' ? ('not_registered' as const) : undefined,
@@ -1888,8 +1931,14 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     }
 
     if (!hasCourseAccess(db, req.authUser!, courseId)) {
+      const student = db.users.find((u) => u.id === req.authUser!.userId && u.role === 'student');
+      const activation = student ? computeStudentActivationState(db, student) : null;
       res.status(403).json({
-        error: 'Monthly tuition package access required. Select a package to pay and await Administration approval.',
+        error:
+          activation && !activation.isAccountActive
+            ? activation.blockingReason ||
+              'Your account is not yet active. Approval, payment verification, and subject allocation are required.'
+            : 'Access restricted to subjects allocated to your active student account.',
       });
       return;
     }
@@ -2787,11 +2836,76 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       return;
     }
 
+    const nowIso = new Date().toISOString();
     record.status = statusRaw as AdmissionStatus;
     if (typeof req.body?.adminNote === 'string') {
       record.adminNote = sanitizeText(req.body.adminNote, 400);
     }
-    record.updatedAt = new Date().toISOString();
+    record.updatedAt = nowIso;
+
+    // ROOT CAUSE FIX: Approving an admission MUST update or create the authoritative student record in db.users
+    // so approved students immediately appear in Registered Students and Approved Students without duplication.
+    let syncedStudentId: string | undefined;
+    if (statusRaw === 'approved' || statusRaw === 'enrolled') {
+      const normalizedEmail = (record.contactEmail || '').trim().toLowerCase();
+      let student =
+        (record.userId ? db.users.find((u) => u.id === record.userId && u.role === 'student') : undefined) ||
+        (normalizedEmail
+          ? db.users.find((u) => u.role === 'student' && u.email.trim().toLowerCase() === normalizedEmail)
+          : undefined);
+
+      if (student) {
+        student.admissionStatus = 'approved';
+        student.isSuspended = false;
+        student.suspensionReason = undefined;
+        student.approvalRejectionReason = undefined;
+        student.approvedAt = student.approvedAt || nowIso;
+        student.approvedBy = req.authUser!.name;
+        if (Array.isArray(record.subjects) && record.subjects.length > 0) {
+          student.selectedSubjects = Array.from(
+            new Set([...(Array.isArray(student.selectedSubjects) ? student.selectedSubjects : []), ...record.subjects])
+          );
+        }
+        if (!student.phone && record.contactPhone) student.phone = record.contactPhone;
+        if (!student.dateOfBirth && record.dateOfBirth) student.dateOfBirth = record.dateOfBirth;
+        record.userId = student.id;
+        syncedStudentId = student.id;
+        syncStudentLegacyFields(db, student);
+      } else if (normalizedEmail && isValidEmail(normalizedEmail)) {
+        const tempSecret = crypto.randomBytes(24).toString('hex');
+        const { hash, salt } = hashPassword(tempSecret);
+        const createdStudent = {
+          id: `usr_${crypto.randomUUID()}`,
+          studentCode: `BHG-STU-${new Date().getFullYear()}-${crypto.randomInt(1000, 9999)}`,
+          name: record.applicantName,
+          email: normalizedEmail,
+          role: 'student' as const,
+          gradeLevel: record.gradeLevel || 'JHS 1',
+          academicCategory: resolveUserTrack(record.gradeLevel),
+          phone: record.contactPhone,
+          parentContact: record.contactPhone,
+          dateOfBirth: record.dateOfBirth,
+          selectedSubjects: Array.isArray(record.subjects) && record.subjects.length > 0 ? record.subjects : undefined,
+          admissionStatus: 'approved' as const,
+          approvedAt: nowIso,
+          approvedBy: req.authUser!.name,
+          packageStatus: 'not_registered' as const,
+          registrationSource: 'admin_manual' as const,
+          requiresPasswordSetup: true,
+          invitationStatus: 'none' as const,
+          isSuspended: false,
+          grantedCourseIds: [],
+          subjectAccess: {},
+          passwordHash: hash,
+          salt,
+          createdAt: record.createdAt || nowIso,
+        };
+        db.users.push(createdStudent);
+        record.userId = createdStudent.id;
+        syncedStudentId = createdStudent.id;
+      }
+    }
+
     recordAdminAuditLog(db, {
       adminUserId: req.authUser!.userId,
       adminName: req.authUser!.name,
@@ -2799,10 +2913,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       targetType: 'admission',
       targetId: record.id,
       targetLabel: `${record.applicantName} (${record.referenceCode})`,
-      details: `Status set to ${statusRaw}${record.adminNote ? ` · ${record.adminNote}` : ''}`,
+      details: `Status set to ${statusRaw}${syncedStudentId ? ' · Synced to Approved Students' : ''}${
+        record.adminNote ? ` · ${record.adminNote}` : ''
+      }`,
     });
     saveDb(db);
-    res.json({ admission: record });
+    res.json({ admission: record, syncedStudentId });
   });
 
   // --- Key Exam Dates ---
@@ -2912,7 +3028,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     const db = getDb();
     const students = db.users
       .filter((u) => u.role === 'student')
-      .map(toPublicUser)
+      .map((u) => enrichPublicUser(u, db.courses))
       .sort((a, b) => {
         const aPending = Object.values(a.subjectAccess).filter((r) => r.status === 'pending').length;
         const bPending = Object.values(b.subjectAccess).filter((r) => r.status === 'pending').length;
@@ -3230,6 +3346,12 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       res.status(404).json({ error: 'Student account for this payment was not found.' });
       return;
     }
+    if (!isStudentApproved(student)) {
+      res.status(403).json({
+        error: 'Approve the student application first before verifying their payment.',
+      });
+      return;
+    }
 
     const studentTrack = resolveUserTrack(student.gradeLevel);
     const validTrackCourseIdSet = new Set(
@@ -3254,6 +3376,7 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
     const adminNote = sanitizeText(req.body?.adminNote, 300);
 
     payment.status = 'verified';
+    payment.paymentSource = payment.paymentSource || 'online';
     payment.courseIds = targetCourseIds;
     payment.verifiedAt = new Date().toISOString();
     payment.verifiedBy = req.authUser!.name;
@@ -3261,53 +3384,25 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       payment.adminNote = adminNote;
     }
 
-    if (!Array.isArray(student.grantedCourseIds)) {
-      student.grantedCourseIds = [];
-    }
-    if (!student.subjectAccess || typeof student.subjectAccess !== 'object') {
-      student.subjectAccess = {};
-    }
-
-    for (const cId of targetCourseIds) {
-      if (!student.grantedCourseIds.includes(cId)) {
-        student.grantedCourseIds.push(cId);
-      }
-      student.subjectAccess[cId] = {
-        courseId: cId,
-        status: 'granted',
-        paymentReference: payment.transactionRef,
-        amountGhs: String(payment.priceGhs),
-        requestedAt: payment.createdAt,
-        grantedAt: payment.verifiedAt,
-        grantedBy: req.authUser!.name,
-        note: adminNote || `${payment.packageName} verified`,
-      };
-
-      const hasEnrollment = db.enrollments.some((e) => e.userId === student.id && e.courseId === cId);
-      if (!hasEnrollment) {
-        db.enrollments.push({
-          id: `enr_${crypto.randomUUID()}`,
-          userId: student.id,
-          courseId: cId,
-          enrolledAt: payment.verifiedAt,
-          completedLessonIds: [],
-          quizScores: {},
-          notesByLesson: {},
-        });
-      }
-    }
-
     student.tuitionPackageId = payment.packageId;
     student.tuitionPackageName = payment.packageName;
     student.packageStatus = 'active';
     student.packageUpdatedAt = payment.verifiedAt;
 
+    // STRICT 5-STAGE ACTIVATION: Payment verification alone does NOT unlock courses until subjects are allocated.
+    syncStudentLegacyFields(db, student);
+    const activationAfter = computeStudentActivationState(db, student);
+
     createNotification(db, {
       recipientUserId: student.id,
       recipientRole: 'student',
       type: 'package_updated',
-      title: `Learning Package Activated: ${payment.packageName}`,
-      message: `Your payment (${payment.transactionRef}) has been verified and your ${payment.packageName} learning package is now Active.`,
+      title: activationAfter.isAccountActive
+        ? `Payment Verified & Account Active: ${payment.packageName}`
+        : `Payment Verified – Awaiting Subject Allocation`,
+      message: activationAfter.isAccountActive
+        ? `Your payment (${payment.transactionRef}) for ${payment.packageName} has been verified and your student account is now Active!`
+        : `Your payment (${payment.transactionRef}) for ${payment.packageName} has been verified. Your courses and live schedules will unlock as soon as B.H.G Administration allocates your subjects.`,
     });
 
     recordAdminAuditLog(db, {
@@ -3317,11 +3412,11 @@ export function createServerlessApp(options?: { serverless?: boolean }): express
       targetType: 'payment',
       targetId: payment.id,
       targetLabel: `${payment.userName} (${payment.transactionRef})`,
-      details: `${payment.packageName} · Unlocked ${targetCourseIds.length} course(s)`,
+      details: `${payment.packageName} · Stage: ${activationAfter.label}`,
     });
 
     saveDb(db);
-    res.json({ payment, student: toPublicUser(student) });
+    res.json({ payment, student: enrichPublicUser(student, db.courses) });
   });
 
   app.post('/api/admin/payments/:paymentId/reject', requireAdmin, (req: AuthenticatedRequest, res) => {

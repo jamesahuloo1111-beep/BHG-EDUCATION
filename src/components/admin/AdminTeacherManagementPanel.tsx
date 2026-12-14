@@ -582,6 +582,12 @@ export const AdminTeacherManagementPanel: React.FC<AdminTeacherManagementPanelPr
                         Lessons Scheduled: {teacher.assignedLessonsCount} ({teacher.upcomingLessonsCount}{' '}
                         upcoming)
                       </span>
+                      {teacher.availabilitySummary && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">
+                          <Calendar className="w-3 h-3 text-brand-gold" />
+                          {teacher.availabilitySummary}
+                        </span>
+                      )}
                     </div>
 
                     {/* Assigned Subjects */}
@@ -806,6 +812,12 @@ export const AdminTeacherManagementPanel: React.FC<AdminTeacherManagementPanelPr
                     upcoming)
                   </strong>
                 </div>
+                {reviewTeacher.availabilitySummary && (
+                  <div className="sm:col-span-2">
+                    <span className="text-slate-500">Teaching Availability:</span>{' '}
+                    <strong className="text-brand-navy">{reviewTeacher.availabilitySummary}</strong>
+                  </div>
+                )}
               </div>
 
               {/* Submitted CV & Self-Introduction Video */}

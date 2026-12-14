@@ -115,6 +115,7 @@ import type {
   RoutineDay,
   RoutineSlot,
   ShsProgramme,
+  StudentActivationStage,
   StudentApprovalCategory,
   StudentPackageStatus,
   SubmittedDocumentEntry,
@@ -198,8 +199,9 @@ export const AdminConsolePage: React.FC = () => {
   const [studentMgmtFilter, setStudentMgmtFilter] = useState<{
     category: 'all' | StudentApprovalCategory;
     packageStatus: 'all' | StudentPackageStatus;
+    activationStage: 'all' | StudentActivationStage;
     nonce: number;
-  }>({ category: 'all', packageStatus: 'all', nonce: 0 });
+  }>({ category: 'all', packageStatus: 'all', activationStage: 'all', nonce: 0 });
   const [teacherMgmtFilter, setTeacherMgmtFilter] = useState<{
     category: 'all' | TeacherVerificationCategory;
     onlyWithAssignments: boolean;
@@ -1572,6 +1574,7 @@ export const AdminConsolePage: React.FC = () => {
                 setStudentMgmtFilter((prev) => ({
                   category: target.category,
                   packageStatus: target.packageStatus || 'all',
+                  activationStage: target.activationStage || 'all',
                   nonce: prev.nonce + 1,
                 }));
                 setTab('student_management');
@@ -1583,6 +1586,9 @@ export const AdminConsolePage: React.FC = () => {
                   nonce: prev.nonce + 1,
                 }));
                 setTab('teacher_management');
+              }}
+              onSelectConsoleTab={(targetTab) => {
+                setTab(targetTab);
               }}
             />
           </SectionErrorBoundary>
@@ -1876,6 +1882,7 @@ export const AdminConsolePage: React.FC = () => {
               onRefresh={loadAll}
               initialCategory={studentMgmtFilter.category}
               initialPackageFilter={studentMgmtFilter.packageStatus}
+              initialActivationStage={studentMgmtFilter.activationStage}
               filterNonce={studentMgmtFilter.nonce}
             />
           </SectionErrorBoundary>

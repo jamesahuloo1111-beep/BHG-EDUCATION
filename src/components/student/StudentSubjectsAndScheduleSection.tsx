@@ -4,11 +4,13 @@ import {
   Bell,
   BookOpen,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
   List,
+  Lock,
   Paperclip,
   RefreshCw,
   UserCheck,
@@ -172,88 +174,121 @@ export const StudentSubjectsAndScheduleSection: React.FC = () => {
         <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
       )}
 
-      {/* Account Approval & Learning Package Status Strip (Tracked Separately) */}
+      {/* 5-Stage Student Account Activation Progress Tracker */}
       {data && (
-        <section className="bg-white rounded-xl border border-brand-navy/10 p-4 sm:p-5 grid sm:grid-cols-2 gap-3">
-          <div className="rounded-lg border border-brand-navy/10 bg-brand-offwhite/60 p-3.5 flex items-center justify-between gap-3">
+        <section className="bg-white rounded-xl border border-brand-navy/15 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/55">
-                Student Approval Status
+              <p className="text-[11px] font-semibold uppercase tracking-[0.15em] text-brand-gold">
+                Student Account Activation Status
               </p>
-              <p className="text-sm font-bold text-brand-navy mt-0.5">
-                {data.admissionStatus === 'suspended'
-                  ? 'Account Suspended'
-                  : data.admissionStatus === 'rejected'
-                    ? 'Application Rejected'
-                    : data.isApproved
-                      ? 'Approved Student'
-                      : 'Pending Administrative Approval'}
-              </p>
-            </div>
-            <span
-              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border shrink-0 ${
-                data.admissionStatus === 'suspended'
-                  ? 'bg-orange-50 text-orange-800 border-orange-200'
-                  : data.admissionStatus === 'rejected'
-                    ? 'bg-rose-50 text-rose-800 border-rose-200'
-                    : data.isApproved
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                      : 'bg-amber-50 text-amber-800 border-amber-200'
-              }`}
-            >
-              {data.admissionStatus === 'suspended'
-                ? 'Suspended'
-                : data.admissionStatus === 'rejected'
-                  ? 'Rejected'
-                  : data.isApproved
-                    ? 'Approved'
-                    : 'Pending'}
-            </span>
-          </div>
-
-          <div className="rounded-lg border border-brand-navy/10 bg-brand-offwhite/60 p-3.5 flex items-center justify-between gap-3">
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/55">
-                Learning Package Status
-              </p>
-              <p className="text-sm font-bold text-brand-navy mt-0.5">
-                {data.tuitionPackageName || 'No Package Registered Yet'}
-              </p>
-              {data.packageExpiresAt && (
-                <p className="text-[11px] text-brand-navy/60">
-                  Valid until {new Date(data.packageExpiresAt).toLocaleDateString('en-GB')}
+              <h2 className="font-serif text-lg sm:text-xl font-bold text-brand-navy mt-0.5">
+                {data.activationStageLabel}
+              </h2>
+              {data.blockingReason && !data.isAccountActive && (
+                <p className="text-xs text-brand-navy/75 mt-1 max-w-2xl leading-relaxed">
+                  {data.blockingReason}
                 </p>
               )}
             </div>
             <span
-              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border shrink-0 ${
-                data.packageStatus === 'active'
+              className={`text-xs font-bold px-3 py-1 rounded-full border shrink-0 ${
+                data.isAccountActive
                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : data.packageStatus === 'pending'
-                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                    : data.packageStatus === 'expired'
-                      ? 'bg-rose-50 text-rose-800 border-rose-200'
-                      : data.packageStatus === 'suspended'
-                        ? 'bg-orange-50 text-orange-800 border-orange-200'
-                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                  : data.activationStage === 'rejected'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                    : data.activationStage === 'suspended'
+                      ? 'bg-orange-50 text-orange-800 border-orange-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
               }`}
             >
-              {data.packageStatus === 'active'
-                ? 'Active'
-                : data.packageStatus === 'pending'
-                  ? 'Pending'
-                  : data.packageStatus === 'expired'
-                    ? 'Expired'
-                    : data.packageStatus === 'suspended'
-                      ? 'Suspended'
-                      : 'Not Registered'}
+              {data.isAccountActive ? 'Active & Unlocked' : 'Not Yet Activated'}
             </span>
+          </div>
+
+          {/* 5-Step Progress Strip */}
+          {data.activationStage !== 'rejected' && data.activationStage !== 'suspended' && (
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+              {[
+                { step: 1, title: '1. Registered', done: true },
+                { step: 2, title: '2. Admin Approved', done: data.isApproved },
+                { step: 3, title: '3. Payment Verified', done: data.isPaymentVerified },
+                {
+                  step: 4,
+                  title: '4. Subjects Allocated',
+                  done: data.isApproved && data.assignedSubjectsCount > 0,
+                },
+                { step: 5, title: '5. Account Active', done: data.isAccountActive },
+              ].map((item) => {
+                const isCurrent = !item.done && data.activationStepNumber === item.step - 1;
+                return (
+                  <div
+                    key={item.step}
+                    className={`rounded-lg border px-3 py-2.5 flex items-center gap-2 text-xs font-semibold ${
+                      item.done
+                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                        : isCurrent
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                          : 'bg-brand-offwhite/60 border-brand-navy/10 text-brand-navy/55'
+                    }`}
+                  >
+                    {item.done ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                    )}
+                    <span className="leading-tight">{item.title}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Package & Registration Subjects Summary */}
+          <div className="grid sm:grid-cols-2 gap-3 pt-1">
+            <div className="rounded-lg border border-brand-navy/10 bg-brand-offwhite/60 p-3 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/55">
+                  Learning Package &amp; Payment
+                </p>
+                <p className="text-sm font-bold text-brand-navy mt-0.5">
+                  {data.tuitionPackageName || 'No Package Selected Yet'}
+                </p>
+                {data.packageExpiresAt && (
+                  <p className="text-[11px] text-brand-navy/60">
+                    Valid until {new Date(data.packageExpiresAt).toLocaleDateString('en-GB')}
+                  </p>
+                )}
+              </div>
+              {!data.isPaymentVerified && data.isApproved && (
+                <a
+                  href="#tuition-packages"
+                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-brand-navy text-white hover:bg-brand-gold transition-colors shrink-0"
+                >
+                  Pay Package
+                </a>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-brand-navy/10 bg-brand-offwhite/60 p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-brand-navy/55">
+                Allocated Subjects / Registration Preferences
+              </p>
+              <p className="text-sm font-bold text-brand-navy mt-0.5">
+                {data.assignedSubjectsCount} Officially Allocated
+              </p>
+              {(data.selectedSubjects || []).length > 0 && data.assignedSubjectsCount === 0 && (
+                <p className="text-[11px] text-brand-navy/65 mt-0.5 truncate">
+                  Requested: {data.selectedSubjects.join(', ')}
+                </p>
+              )}
+            </div>
           </div>
         </section>
       )}
 
       {/* =====================================================================
-          1. MY SUBJECTS (STRICTLY ENROLLED SUBJECTS ONLY)
+          1. MY SUBJECTS (STRICTLY ENROLLED SUBJECTS ONLY — ACTIVE ACCOUNTS ONLY)
          ===================================================================== */}
       <section className="bg-white rounded-xl border border-brand-navy/10 p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-brand-navy/10">
@@ -265,7 +300,7 @@ export const StudentSubjectsAndScheduleSection: React.FC = () => {
               <BookOpen className="w-5 h-5 text-brand-gold" /> MY SUBJECTS ({data?.mySubjects.length ?? 0})
             </h2>
             <p className="text-xs text-brand-navy/65 mt-0.5">
-              Only subjects officially assigned to your account by B.H.G Administration appear here.
+              Only subjects officially allocated to your account appear here once approval, payment verification, and subject allocation are complete.
             </p>
           </div>
           <button
@@ -280,18 +315,22 @@ export const StudentSubjectsAndScheduleSection: React.FC = () => {
 
         {loading ? (
           <p className="text-sm text-brand-navy/60 py-6 text-center">Loading your enrolled subjects...</p>
-        ) : !data?.isApproved ? (
-          <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-center space-y-1">
-            <p className="text-sm font-semibold text-amber-900">Account Pending Administrative Approval</p>
-            <p className="text-xs text-amber-800">
-              Once B.H.G Administration approves your account and assigns your subjects, they will appear here.
+        ) : !data?.isAccountActive ? (
+          <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-center space-y-2">
+            <Lock className="w-6 h-6 text-amber-700 mx-auto" />
+            <p className="text-sm font-bold text-amber-950">
+              {data?.activationStageLabel || 'Learning Access Locked'}
+            </p>
+            <p className="text-xs text-amber-900 max-w-xl mx-auto">
+              {data?.blockingReason ||
+                'Learning materials, subjects, and class schedules unlock after Administrator approval, payment verification, and subject allocation.'}
             </p>
           </div>
         ) : data.mySubjects.length === 0 ? (
           <div className="p-6 rounded-xl bg-brand-offwhite border border-brand-navy/10 text-center space-y-1">
             <p className="text-sm font-semibold text-brand-navy">No Subjects Assigned Yet</p>
             <p className="text-xs text-brand-navy/65">
-              Your subjects will appear here as soon as B.H.G Administration completes your subject enrollment.
+              Your subjects will appear here as soon as B.H.G Administration completes your subject allocation.
             </p>
           </div>
         ) : (
@@ -378,7 +417,18 @@ export const StudentSubjectsAndScheduleSection: React.FC = () => {
           </div>
         </div>
 
-        {scheduleView === 'list' ? (
+        {!loading && data && !data.isAccountActive ? (
+          <div className="p-8 rounded-xl bg-amber-50/70 border border-amber-200 text-center space-y-2">
+            <Lock className="w-5 h-5 text-amber-700 mx-auto" />
+            <p className="text-sm font-semibold text-amber-950">
+              Class Schedule Locked Until Account Activation
+            </p>
+            <p className="text-xs text-amber-900 max-w-xl mx-auto">
+              {data.blockingReason ||
+                'Your live class schedule will unlock automatically once your account is approved, payment is verified, and subjects are allocated.'}
+            </p>
+          </div>
+        ) : scheduleView === 'list' ? (
           <div className="space-y-4">
             <div className="flex flex-wrap gap-2">
               <button

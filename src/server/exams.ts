@@ -14,6 +14,7 @@ import {
   type SessionPayload,
   type StoredUser,
 } from './db.ts';
+import { computeStudentActivationState } from './classScheduling.ts';
 import { deletePersistedBlob, loadPersistedBlob, savePersistedBlob } from './storage.ts';
 import type {
   AdminExamsOverviewData,
@@ -152,6 +153,7 @@ function normalizeClassLabel(label: string): string {
 function isStudentAssignedToExam(student: StoredUser, exam: OnlineExam): boolean {
   if (student.role !== 'student') return false;
   if (student.isSuspended) return false;
+  if (!computeStudentActivationState(getDb(), student).isAccountActive) return false;
   if (Array.isArray(exam.assignedStudentIds) && exam.assignedStudentIds.includes(student.id)) {
     return true;
   }

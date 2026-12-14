@@ -805,6 +805,68 @@ function normalizeParsedDb(
         }))
     : [];
 
+  const normalizedStudentSubjectEnrollments: StudentSubjectEnrollment[] = Array.isArray(
+    parsed.studentSubjectEnrollments
+  )
+    ? parsed.studentSubjectEnrollments.filter(
+        (e): e is StudentSubjectEnrollment => Boolean(e && typeof e === 'object' && typeof e.id === 'string')
+      )
+    : [];
+
+  // Preserve existing legacy active students who already had grantedCourseIds prior to the 5-stage system
+  const courseByIdForMigration = new Map(normalizedCourses.map((c) => [c.id, c]));
+  for (const stu of normalizedUsers) {
+    if (stu.role !== 'student') continue;
+    const legacyGranted = Array.isArray(stu.grantedCourseIds) ? stu.grantedCourseIds : [];
+    const hasExplicitEnrollments = normalizedStudentSubjectEnrollments.some((e) => e.studentId === stu.id);
+    if (legacyGranted.length > 0 && !hasExplicitEnrollments) {
+      const nowIso = stu.createdAt || new Date().toISOString();
+      for (const cid of legacyGranted) {
+        const course = courseByIdForMigration.get(cid);
+        if (!course) continue;
+        const subjectName = (course.subjectName || course.subject || course.title).trim();
+        const category =
+          course.level === 'Upper Primary'
+            ? 'Upper Primary Subjects'
+            : course.level === 'JHS / BECE'
+              ? course.category === 'core'
+                ? 'JHS Core Subjects'
+                : 'JHS Other Subjects'
+              : course.category === 'core'
+                ? 'WASSCE Core Subjects'
+                : 'WASSCE Elective Subjects';
+        const programme =
+          course.level === 'SHS / WASSCE' && course.category === 'elective' && course.shsProgramme
+            ? course.shsProgramme === 'Science'
+              ? 'General Science Programme'
+              : `${course.shsProgramme} Programme`
+            : undefined;
+        const subjectKey = `${course.level}::${category}::${programme || ''}::${subjectName}`;
+        normalizedStudentSubjectEnrollments.push({
+          id: `sse-mig-${stu.id.slice(-6)}-${cid.slice(0, 12)}`,
+          studentId: stu.id,
+          studentName: stu.name,
+          studentEmail: stu.email,
+          studentGradeLevel: stu.gradeLevel || 'JHS 1',
+          subjectKey,
+          subjectName,
+          level: course.level,
+          category,
+          programme,
+          linkedCourseId: course.id,
+          status: 'active',
+          assignedByAdminId: 'system-migration',
+          assignedByAdminName: 'B.H.G Legacy Migration',
+          assignedAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+      if (!stu.packageStatus) {
+        stu.packageStatus = 'active';
+      }
+    }
+  }
+
   return {
     users: normalizedUsers,
     courses: normalizedCourses,
@@ -844,11 +906,7 @@ function normalizeParsedDb(
           }
         : { ...DEFAULT_BIRTHDAY_SETTINGS },
     teacherClassPrompts: Array.isArray(parsed.teacherClassPrompts) ? parsed.teacherClassPrompts : [],
-    studentSubjectEnrollments: Array.isArray(parsed.studentSubjectEnrollments)
-      ? parsed.studentSubjectEnrollments.filter(
-          (e): e is StudentSubjectEnrollment => Boolean(e && typeof e === 'object' && typeof e.id === 'string')
-        )
-      : [],
+    studentSubjectEnrollments: normalizedStudentSubjectEnrollments,
     teacherSubjectAssignments: Array.isArray(parsed.teacherSubjectAssignments)
       ? parsed.teacherSubjectAssignments.filter(
           (a): a is TeacherSubjectAssignment => Boolean(a && typeof a === 'object' && typeof a.id === 'string')

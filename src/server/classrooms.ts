@@ -12,6 +12,7 @@ import {
   saveDb,
   type SessionPayload,
 } from './db.ts';
+import { computeStudentActivationState } from './classScheduling.ts';
 import { getGeminiClient, getGeminiTtsClient } from './gemini.ts';
 import {
   closeLiveKitRoom,
@@ -236,6 +237,19 @@ export function registerVirtualClassroomRoutes(
     const user = db.users.find((u) => u.id === session.userId);
     if (!user) {
       return { allowed: false, isHost: false, reason: 'Student account not found.' };
+    }
+
+    if (user.role === 'student') {
+      const activation = computeStudentActivationState(db, user);
+      if (!activation.isAccountActive) {
+        return {
+          allowed: false,
+          isHost: false,
+          reason:
+            activation.blockingReason ||
+            'Your student account must be approved, payment-verified, and allocated subjects before joining live classrooms.',
+        };
+      }
     }
 
     if (

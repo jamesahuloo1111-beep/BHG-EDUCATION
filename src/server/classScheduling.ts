@@ -21,6 +21,7 @@ import type {
   ScheduleNotification,
   ScheduleNotificationType,
   SchedulingCatalogSubject,
+  StudentActivationStage,
   StudentAdmissionStatus,
   StudentMyAcademicsResponse,
   StudentMyScheduleItem,
@@ -130,6 +131,136 @@ export function resolveEffectivePackageStatus(
   if (userPayments.some((p) => p.status === 'verified')) return 'active';
   if (userPayments.some((p) => p.status === 'pending_verification')) return 'pending';
   return 'not_registered';
+}
+
+export interface StudentActivationSummary {
+  stage: StudentActivationStage;
+  stepNumber: number;
+  label: string;
+  isApproved: boolean;
+  isPaymentVerified: boolean;
+  hasAllocatedSubjects: boolean;
+  allocatedSubjectCount: number;
+  isAccountActive: boolean;
+  packageStatus: StudentPackageStatus;
+  blockingReason?: string;
+}
+
+export function computeStudentActivationState(
+  db: LmsDatabase,
+  student: StoredUser
+): StudentActivationSummary {
+  const packageStatus = resolveEffectivePackageStatus(db, student);
+  const activeEnrollments = db.studentSubjectEnrollments.filter(
+    (e) => e.studentId === student.id && e.status === 'active'
+  );
+  const allocatedSubjectCount = activeEnrollments.length;
+  const hasAllocatedSubjects = allocatedSubjectCount > 0;
+  const isPaymentVerified = packageStatus === 'active';
+
+  if (student.isSuspended || student.admissionStatus === 'suspended') {
+    return {
+      stage: 'suspended',
+      stepNumber: 0,
+      label: 'Suspended',
+      isApproved: false,
+      isPaymentVerified,
+      hasAllocatedSubjects,
+      allocatedSubjectCount,
+      isAccountActive: false,
+      packageStatus,
+      blockingReason:
+        student.suspensionReason ||
+        'Your student account is currently suspended. Contact B.H.G Administration for assistance.',
+    };
+  }
+
+  if (student.admissionStatus === 'rejected') {
+    return {
+      stage: 'rejected',
+      stepNumber: 0,
+      label: 'Application Rejected',
+      isApproved: false,
+      isPaymentVerified,
+      hasAllocatedSubjects,
+      allocatedSubjectCount,
+      isAccountActive: false,
+      packageStatus,
+      blockingReason:
+        student.approvalRejectionReason ||
+        'Your student application was not approved. Please contact B.H.G Administration.',
+    };
+  }
+
+  if (!isStudentApproved(student)) {
+    return {
+      stage: 'pending_approval',
+      stepNumber: 1,
+      label: 'Pending Administrator Approval',
+      isApproved: false,
+      isPaymentVerified,
+      hasAllocatedSubjects,
+      allocatedSubjectCount,
+      isAccountActive: false,
+      packageStatus,
+      blockingReason:
+        'Your account is registered and awaiting Administrator approval. Learning materials, subjects, and live classes remain locked until approved.',
+    };
+  }
+
+  if (!isPaymentVerified) {
+    const label =
+      packageStatus === 'pending'
+        ? 'Approved – Payment Pending Verification'
+        : packageStatus === 'expired'
+          ? 'Approved – Package Expired'
+          : packageStatus === 'suspended'
+            ? 'Approved – Package Suspended'
+            : 'Approved – Awaiting Payment';
+    return {
+      stage: 'approved_awaiting_payment',
+      stepNumber: 2,
+      label,
+      isApproved: true,
+      isPaymentVerified: false,
+      hasAllocatedSubjects,
+      allocatedSubjectCount,
+      isAccountActive: false,
+      packageStatus,
+      blockingReason:
+        packageStatus === 'pending'
+          ? 'Your student application is approved and your payment is awaiting Administrator verification. Access will unlock once verified and subjects are allocated.'
+          : 'Your student application is approved! Complete your learning package payment online or via Mobile Money / Bank Transfer for Administrator verification.',
+    };
+  }
+
+  if (!hasAllocatedSubjects) {
+    return {
+      stage: 'payment_verified_awaiting_subjects',
+      stepNumber: 3,
+      label: 'Payment Verified – Awaiting Subject Allocation',
+      isApproved: true,
+      isPaymentVerified: true,
+      hasAllocatedSubjects: false,
+      allocatedSubjectCount: 0,
+      isAccountActive: false,
+      packageStatus,
+      blockingReason:
+        'Your payment has been verified! B.H.G Administration is finalizing your subject allocation. Your courses, materials, and class schedules will unlock as soon as your subjects are assigned.',
+    };
+  }
+
+  return {
+    stage: 'active',
+    stepNumber: 5,
+    label: 'Active – Full Access Granted',
+    isApproved: true,
+    isPaymentVerified: true,
+    hasAllocatedSubjects: true,
+    allocatedSubjectCount,
+    isAccountActive: true,
+    packageStatus,
+  };
 }
 
 export function isTeacherVerifiedAndApproved(user: StoredUser): boolean {
@@ -347,7 +478,7 @@ function getActiveEnrolledStudentsForSubject(
     gradeLevel: string;
   }> = [];
   for (const user of db.users) {
-    if (activeIds.has(user.id) && isStudentApproved(user)) {
+    if (activeIds.has(user.id) && computeStudentActivationState(db, user).isAccountActive) {
       students.push({
         id: user.id,
         studentCode: user.studentCode || user.id.slice(0, 8).toUpperCase(),
@@ -361,32 +492,47 @@ function getActiveEnrolledStudentsForSubject(
 }
 
 export function syncStudentLegacyFields(db: LmsDatabase, student: StoredUser): void {
+  const activation = computeStudentActivationState(db, student);
   const activeEnrollments = db.studentSubjectEnrollments.filter(
     (e) => e.studentId === student.id && e.status === 'active'
   );
-  const enrolledSubjectNames = Array.from(new Set(activeEnrollments.map((e) => e.subjectName)));
   const linkedCourseIds = Array.from(
     new Set(activeEnrollments.map((e) => e.linkedCourseId).filter((id) => Boolean(id)))
   );
 
-  student.selectedSubjects = enrolledSubjectNames;
-  const currentGranted = new Set(Array.isArray(student.grantedCourseIds) ? student.grantedCourseIds : []);
-  for (const cid of linkedCourseIds) {
-    currentGranted.add(cid);
+  // IMPORTANT: Preserve student.selectedSubjects as the student's registration preference.
+  // Authoritative course access (grantedCourseIds) is ONLY unlocked when ALL 5-stage activation rules pass!
+  if (!activation.isAccountActive) {
+    student.grantedCourseIds = [];
+    return;
   }
-  student.grantedCourseIds = Array.from(currentGranted);
+
+  student.grantedCourseIds = linkedCourseIds;
 
   if (!student.subjectAccess || typeof student.subjectAccess !== 'object') {
     student.subjectAccess = {};
   }
+  const nowIso = new Date().toISOString();
   for (const cid of linkedCourseIds) {
     if (!student.subjectAccess[cid] || student.subjectAccess[cid].status !== 'granted') {
       student.subjectAccess[cid] = {
         courseId: cid,
         status: 'granted',
-        grantedAt: new Date().toISOString(),
-        note: 'Assigned via Administrator Subject Enrollment',
+        grantedAt: nowIso,
+        note: 'Active Student Subject Allocation',
       };
+    }
+    const hasEnrollment = db.enrollments.some((e) => e.userId === student.id && e.courseId === cid);
+    if (!hasEnrollment) {
+      db.enrollments.push({
+        id: `enr_${crypto.randomUUID()}`,
+        userId: student.id,
+        courseId: cid,
+        enrolledAt: nowIso,
+        completedLessonIds: [],
+        quizScores: {},
+        notesByLesson: {},
+      });
     }
   }
 }
@@ -2103,23 +2249,39 @@ export function registerClassSchedulingRoutes(
       return;
     }
 
-    const approved = student.role === 'student' ? isStudentApproved(student) : true;
+    const activation =
+      student.role === 'student'
+        ? computeStudentActivationState(db, student)
+        : {
+            stage: 'active' as StudentActivationStage,
+            stepNumber: 5,
+            label: 'Active – Full Access Granted',
+            isApproved: true,
+            isPaymentVerified: true,
+            hasAllocatedSubjects: true,
+            allocatedSubjectCount: 0,
+            isAccountActive: true,
+            packageStatus: 'active' as StudentPackageStatus,
+          };
+    const approved = activation.isApproved;
     const nowMs = Date.now();
 
-    // STRICT ISOLATION: Only active enrollments belonging to this student
-    const myActiveEnrollments = approved
+    // STRICT 5-STAGE ISOLATION: Students ONLY access allocated subjects & schedules when account is ACTIVE
+    const myActiveEnrollments = activation.isAccountActive
       ? db.studentSubjectEnrollments.filter((e) => e.studentId === student.id && e.status === 'active')
       : [];
     const enrolledSubjectKeys = new Set(myActiveEnrollments.map((e) => e.subjectKey));
 
-    // STRICT ISOLATION: Only published/cancelled/completed schedules for enrolled subjects
-    const mySchedules: StudentMyScheduleItem[] = db.classSchedules
-      .filter((s) => s.status !== 'draft' && enrolledSubjectKeys.has(s.subjectKey))
-      .map((s) => ({
-        ...s,
-        isUpcoming: s.status === 'published' && Date.parse(s.endTimeIso) >= nowMs,
-      }))
-      .sort((a, b) => Date.parse(a.startTimeIso) - Date.parse(b.startTimeIso));
+    // STRICT ISOLATION: Only published/cancelled/completed schedules for enrolled subjects when account is active
+    const mySchedules: StudentMyScheduleItem[] = activation.isAccountActive
+      ? db.classSchedules
+          .filter((s) => s.status !== 'draft' && enrolledSubjectKeys.has(s.subjectKey))
+          .map((s) => ({
+            ...s,
+            isUpcoming: s.status === 'published' && Date.parse(s.endTimeIso) >= nowMs,
+          }))
+          .sort((a, b) => Date.parse(a.startTimeIso) - Date.parse(b.startTimeIso))
+      : [];
 
     const upcomingSchedules = mySchedules.filter((s) => s.isUpcoming);
     const pastSchedules = mySchedules
@@ -2160,10 +2322,13 @@ export function registerClassSchedulingRoutes(
       .filter((n) => n.recipientUserId === student.id)
       .slice(0, 50);
 
+    const payments = db.payments
+      .filter((p) => p.userId === student.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
     const effectiveAdmissionStatus: StudentAdmissionStatus = student.isSuspended
       ? 'suspended'
       : student.admissionStatus || (approved ? 'approved' : 'pending_review');
-    const effectivePackageStatus = resolveEffectivePackageStatus(db, student);
 
     const payload: StudentMyAcademicsResponse = {
       studentId: student.id,
@@ -2171,10 +2336,18 @@ export function registerClassSchedulingRoutes(
       gradeLevel: student.gradeLevel || 'JHS 1',
       isApproved: approved,
       admissionStatus: effectiveAdmissionStatus,
-      packageStatus: effectivePackageStatus,
+      packageStatus: activation.packageStatus,
+      activationStage: activation.stage,
+      activationStepNumber: activation.stepNumber,
+      activationStageLabel: activation.label,
+      isAccountActive: activation.isAccountActive,
+      isPaymentVerified: activation.isPaymentVerified,
+      blockingReason: activation.blockingReason,
+      selectedSubjects: Array.isArray(student.selectedSubjects) ? student.selectedSubjects : [],
       tuitionPackageId: student.tuitionPackageId,
       tuitionPackageName: student.tuitionPackageName,
       packageExpiresAt: student.packageExpiresAt,
+      payments,
       mySubjects,
       mySchedules,
       upcomingSchedules,
@@ -2198,8 +2371,14 @@ export function registerClassSchedulingRoutes(
     }
 
     if (user.role === 'student') {
-      if (!isStudentApproved(user)) {
-        res.status(403).json({ error: 'Your student account must be approved before accessing subject lessons.' });
+      const activation = computeStudentActivationState(db, user);
+      if (!activation.isAccountActive) {
+        res.status(403).json({
+          error:
+            activation.blockingReason ||
+            'Your student account is not yet active. Approval, verified payment, and subject allocation are required.',
+          activationStage: activation.stage,
+        });
         return;
       }
       const enrollment = db.studentSubjectEnrollments.find(
@@ -2233,8 +2412,18 @@ export function registerClassSchedulingRoutes(
 
     if (req.authUser!.role === 'student') {
       const student = db.users.find((u) => u.id === req.authUser!.userId);
-      if (!student || !isStudentApproved(student)) {
-        res.status(403).json({ error: 'Access denied. Student account is not approved.' });
+      if (!student) {
+        res.status(403).json({ error: 'Access denied. Student account not found.' });
+        return;
+      }
+      const activation = computeStudentActivationState(db, student);
+      if (!activation.isAccountActive) {
+        res.status(403).json({
+          error:
+            activation.blockingReason ||
+            'Access denied. Your student account must be approved, payment-verified, and allocated subjects before joining scheduled classes.',
+          activationStage: activation.stage,
+        });
         return;
       }
       const isEnrolled = db.studentSubjectEnrollments.some(

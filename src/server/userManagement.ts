@@ -6,6 +6,8 @@ import type {
   AdminUserManagementOverviewResponse,
   ManagedStudentRecord,
   ManagedTeacherRecord,
+  PaymentMethod,
+  PaymentTransaction,
   ShsProgramme,
   StudentAdmissionStatus,
   StudentApprovalCategory,
@@ -16,6 +18,7 @@ import type {
 } from '../types/lms.ts';
 import {
   buildSchedulingCatalog,
+  computeStudentActivationState,
   createNotification,
   getTeacherAuthorizedSubjects,
   isStudentApproved,
@@ -69,6 +72,15 @@ const VALID_TEACHER_STATUSES: TeacherVerificationStatus[] = [
 
 const VALID_SHS_PROGRAMMES: ShsProgramme[] = ['Science', 'Business', 'General Arts'];
 
+const VALID_MANUAL_PAYMENT_METHODS: PaymentMethod[] = [
+  'MTN Mobile Money',
+  'Telecel Cash',
+  'AT Money',
+  'Card / Bank Transfer',
+  'Cash / Office Payment',
+  'Other',
+];
+
 function cleanText(value: unknown, maxLen = 400): string {
   if (typeof value !== 'string') return '';
   return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, maxLen);
@@ -98,7 +110,7 @@ function buildStudentRecord(
   const admissionStatus: StudentAdmissionStatus = student.isSuspended
     ? 'suspended'
     : student.admissionStatus || (approvalCategory === 'approved' ? 'approved' : 'pending_review');
-  const packageStatus = resolveEffectivePackageStatus(db, student);
+  const activation = computeStudentActivationState(db, student);
   const assignedSubjects = db.studentSubjectEnrollments.filter(
     (e) => e.studentId === student.id && e.status === 'active'
   );
@@ -106,9 +118,28 @@ function buildStudentRecord(
     .filter((p) => p.userId === student.id)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   const latestPayment = payments[0];
+  const verifiedPaymentsCount = payments.filter((p) => p.status === 'verified').length;
+
+  // Registration-selected subjects (preserving original student selections, or linked admission subjects)
+  const linkedAdmission = db.admissions.find(
+    (a) =>
+      a.userId === student.id ||
+      (a.contactEmail && a.contactEmail.trim().toLowerCase() === student.email.trim().toLowerCase())
+  );
+  const selectedSubjects = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(student.selectedSubjects) ? student.selectedSubjects : []),
+        ...(Array.isArray(linkedAdmission?.subjects) ? linkedAdmission!.subjects : []),
+      ]
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+
   const auditHistory = db.adminAuditLogs
-    .filter((log) => log.targetId === student.id)
-    .slice(0, 20);
+    .filter((log) => log.targetId === student.id || payments.some((p) => p.id === log.targetId))
+    .slice(0, 25);
 
   return {
     id: student.id,
@@ -124,18 +155,26 @@ function buildStudentRecord(
     applicationDate: student.createdAt,
     admissionStatus,
     approvalCategory,
+    activationStage: activation.stage,
+    activationStageLabel: activation.label,
+    activationStepNumber: activation.stepNumber,
+    isAccountActive: activation.isAccountActive,
+    isPaymentVerified: activation.isPaymentVerified,
     approvalRejectionReason: student.approvalRejectionReason,
     suspensionReason: student.suspensionReason,
     approvedAt: student.approvedAt,
     approvedBy: student.approvedBy,
     isSuspended: Boolean(student.isSuspended),
-    packageStatus,
+    packageStatus: activation.packageStatus,
     tuitionPackageId: student.tuitionPackageId || latestPayment?.packageId,
     tuitionPackageName: student.tuitionPackageName || latestPayment?.packageName,
     packageExpiresAt: student.packageExpiresAt,
     packageUpdatedAt: student.packageUpdatedAt || latestPayment?.verifiedAt || latestPayment?.createdAt,
+    selectedSubjects,
     assignedSubjects,
     paymentsCount: payments.length,
+    verifiedPaymentsCount,
+    payments,
     latestPaymentRef: latestPayment?.transactionRef,
     latestPaymentStatus: latestPayment?.status,
     auditHistory,
@@ -242,22 +281,46 @@ function buildTeacherRecord(
     assignedLessons,
     assignedLessonsCount: assignedLessons.length,
     upcomingLessonsCount,
+    availabilitySummary: teacher.isSuspended
+      ? 'Suspended — Not available for scheduling'
+      : teacher.teacherStatus !== 'Verified'
+        ? `${teacher.teacherStatus || 'Pending Verification'} — Must be verified before scheduling`
+        : upcomingLessonsCount === 0
+          ? 'Available — No upcoming conflicts'
+          : `Active (${upcomingLessonsCount} upcoming ${upcomingLessonsCount === 1 ? 'class' : 'classes'}) · Next: ${
+              assignedLessons.find((s) => s.status === 'published' && Date.parse(s.endTimeIso) >= nowMs)
+                ?.scheduledDate || ''
+            } ${
+              assignedLessons.find((s) => s.status === 'published' && Date.parse(s.endTimeIso) >= nowMs)
+                ?.startTime || ''
+            }`.trim(),
     auditHistory,
   };
 }
 
 function computeLiveStats(
+  db: LmsDatabase,
   students: ManagedStudentRecord[],
   teachers: ManagedTeacherRecord[]
 ): AdminUserManagementLiveStats {
+  const totalSubjectsAllocated = db.studentSubjectEnrollments.filter((e) => e.status === 'active').length;
+  const totalVerifiedPayments = db.payments.filter((p) => p.status === 'verified').length;
+  const totalPendingPayments = db.payments.filter((p) => p.status === 'pending_verification').length;
+  const totalScheduledLessons = db.classSchedules.filter((s) => s.status === 'published').length;
+
   return {
     students: {
       totalRegistered: students.length,
       totalPending: students.filter((s) => s.approvalCategory === 'pending').length,
       totalApproved: students.filter((s) => s.approvalCategory === 'approved').length,
+      totalActive: students.filter((s) => s.isAccountActive).length,
+      awaitingPayment: students.filter((s) => s.activationStage === 'approved_awaiting_payment').length,
+      awaitingSubjectAllocation: students.filter(
+        (s) => s.activationStage === 'payment_verified_awaiting_subjects'
+      ).length,
       totalRejected: students.filter((s) => s.approvalCategory === 'rejected').length,
       totalSuspended: students.filter((s) => s.approvalCategory === 'suspended').length,
-      totalActivePackage: students.filter((s) => s.packageStatus === 'active').length,
+      totalActivePackage: students.filter((s) => s.isPaymentVerified).length,
     },
     teachers: {
       totalRegistered: teachers.length,
@@ -270,6 +333,12 @@ function computeLiveStats(
           t.verificationCategory === 'approved' &&
           (t.activeSubjectAssignments.length > 0 || t.assignedLessonsCount > 0)
       ).length,
+    },
+    academics: {
+      totalSubjectsAllocated,
+      totalVerifiedPayments,
+      totalPendingPayments,
+      totalScheduledLessons,
     },
   };
 }
@@ -306,7 +375,7 @@ export function registerUserManagementRoutes(
         .filter((a) => !a.contactEmail || !existingStudentEmails.has(a.contactEmail.trim().toLowerCase()))
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-      const stats = computeLiveStats(students, teachers);
+      const stats = computeLiveStats(db, students, teachers);
 
       const payload: AdminUserManagementOverviewResponse = {
         stats,
@@ -411,6 +480,9 @@ export function registerUserManagementRoutes(
           }
         }
       }
+
+      // Keep course grants synchronized with strict 5-stage activation rules
+      syncStudentLegacyFields(db, student);
 
       createNotification(db, {
         recipientUserId: student.id,
@@ -785,16 +857,14 @@ export function registerUserManagementRoutes(
         student.packageExpiresAt = packageExpiresAt;
       }
 
-      // Keep course access aligned when activating a package for enrolled subjects
-      if (nextStatus === 'active') {
-        syncStudentLegacyFields(db, student);
-      }
+      // Always re-sync course grants with strict 5-stage activation rules
+      syncStudentLegacyFields(db, student);
 
       createNotification(db, {
         recipientUserId: student.id,
         recipientRole: 'student',
         type: 'package_updated',
-        title: `Learning Package ${nextStatus === 'active' ? 'Activated' : nextStatus === 'suspended' ? 'Suspended' : 'Updated'}`,
+        title: `Learning Package ${nextStatus === 'active' ? 'Verified & Active' : nextStatus === 'suspended' ? 'Suspended' : 'Updated'}`,
         message: `Your learning package (${student.tuitionPackageName || 'B.H.G Tuition Package'}) status is now ${nextStatus.replace('_', ' ').toUpperCase()}.`,
       });
 
@@ -810,6 +880,281 @@ export function registerUserManagementRoutes(
 
       saveDb(db);
       res.json({ student: buildStudentRecord(db, student) });
+    }
+  );
+
+  // ==========================================================================
+  // 3B. MANUAL PAYMENT RECORDING & VERIFICATION (MoMo / Bank / Cash / Other)
+  // ==========================================================================
+
+  app.post(
+    '/api/admin/user-management/students/:studentId/manual-payment',
+    requireAdmin,
+    (req: UserManagementAuthRequest, res: Response) => {
+      const db = getDb();
+      const studentId = cleanText(req.params.studentId, 120);
+      const student = db.users.find((u) => u.id === studentId && u.role === 'student');
+      if (!student) {
+        res.status(404).json({ error: 'Student account not found.' });
+        return;
+      }
+
+      const decisionRaw = cleanText(req.body?.decision, 20).toLowerCase();
+      const decision: 'approve' | 'reject' = decisionRaw === 'reject' ? 'reject' : 'approve';
+
+      if (decision === 'approve' && !isStudentApproved(student)) {
+        res.status(403).json({
+          error:
+            'Approve the student application first before verifying a manual payment (Stage 1 must complete before Stage 3).',
+        });
+        return;
+      }
+
+      const amountRaw = Number(req.body?.amountGhs);
+      if (!Number.isFinite(amountRaw) || amountRaw <= 0 || amountRaw > 100000) {
+        res.status(400).json({ error: 'Please enter a valid payment amount in GHS (greater than 0).' });
+        return;
+      }
+
+      const methodRaw = cleanText(req.body?.paymentMethod, 50) as PaymentMethod;
+      const paymentMethod: PaymentMethod = VALID_MANUAL_PAYMENT_METHODS.includes(methodRaw)
+        ? methodRaw
+        : 'MTN Mobile Money';
+
+      const packageIdRaw = cleanText(req.body?.packageId, 50) || student.tuitionPackageId || 'basic-core';
+      const pkg = getPackageById(packageIdRaw) || TUITION_PACKAGES[0];
+
+      const refRaw = cleanText(req.body?.transactionRef, 80);
+      const transactionRef =
+        refRaw.length >= 3 ? refRaw.toUpperCase() : `BHG-MAN-${crypto.randomInt(100000, 999999)}`;
+
+      const paymentDateRaw = cleanText(req.body?.paymentDate, 20);
+      const paymentDate = /^\d{4}-\d{2}-\d{2}$/.test(paymentDateRaw)
+        ? paymentDateRaw
+        : new Date().toISOString().slice(0, 10);
+
+      const payerPhone = cleanText(req.body?.payerPhone, 40) || student.phone || 'Manual / Office Payment';
+      const paymentNotes = cleanText(req.body?.paymentNotes, 500);
+      const nowIso = new Date().toISOString();
+
+      const activeCourseIds = db.studentSubjectEnrollments
+        .filter((e) => e.studentId === student.id && e.status === 'active' && e.linkedCourseId)
+        .map((e) => e.linkedCourseId);
+
+      const payment: PaymentTransaction = {
+        id: `pay_${crypto.randomUUID()}`,
+        transactionRef,
+        userId: student.id,
+        userName: student.name,
+        userEmail: student.email,
+        packageId: pkg.id,
+        packageName: pkg.name,
+        priceGhs: Math.round(amountRaw * 100) / 100,
+        billingCycle: pkg.billingCycle,
+        paymentMethod,
+        payerPhone,
+        selectedElectives: [],
+        courseIds: activeCourseIds,
+        status: decision === 'approve' ? 'verified' : 'rejected',
+        paymentSource: 'manual_admin',
+        paymentDate,
+        recordedByAdminId: req.authUser!.userId,
+        recordedByAdminName: req.authUser!.name,
+        paymentNotes: paymentNotes || undefined,
+        adminNote:
+          paymentNotes ||
+          (decision === 'approve'
+            ? `Manual ${paymentMethod} payment verified by ${req.authUser!.name}`
+            : `Manual payment rejected by ${req.authUser!.name}`),
+        createdAt: nowIso,
+        verifiedAt: nowIso,
+        verifiedBy: req.authUser!.name,
+      };
+
+      db.payments.unshift(payment);
+
+      if (decision === 'approve') {
+        student.tuitionPackageId = pkg.id;
+        student.tuitionPackageName = pkg.name;
+        student.packageStatus = 'active';
+        student.packageUpdatedAt = nowIso;
+      } else if (student.packageStatus === 'pending') {
+        student.packageStatus = 'not_registered';
+        student.packageUpdatedAt = nowIso;
+      }
+
+      // Enforce strict 5-stage activation: unlocks learning access ONLY if approved + payment verified + subjects allocated
+      syncStudentLegacyFields(db, student);
+      const activationAfter = computeStudentActivationState(db, student);
+
+      createNotification(db, {
+        recipientUserId: student.id,
+        recipientRole: 'student',
+        type: 'package_updated',
+        title:
+          decision === 'approve'
+            ? activationAfter.isAccountActive
+              ? 'Payment Verified & Student Account Activated!'
+              : 'Payment Verified – Awaiting Subject Allocation'
+            : 'Payment Verification Rejected',
+        message:
+          decision === 'approve'
+            ? activationAfter.isAccountActive
+              ? `Your ${paymentMethod} payment of GHS ${payment.priceGhs} (Ref: ${transactionRef}) for ${pkg.name} has been verified. Your account is now Active!`
+              : `Your ${paymentMethod} payment of GHS ${payment.priceGhs} (Ref: ${transactionRef}) has been verified. Your account will become Active as soon as B.H.G Administration allocates your subjects.`
+            : `Your recorded payment (Ref: ${transactionRef}) was not approved.${paymentNotes ? ` Note: ${paymentNotes}` : ''}`,
+      });
+
+      recordAdminAuditLog(db, {
+        adminUserId: req.authUser!.userId,
+        adminName: req.authUser!.name,
+        action:
+          decision === 'approve'
+            ? 'Recorded & verified manual student payment'
+            : 'Recorded rejected manual student payment',
+        targetType: 'payment',
+        targetId: payment.id,
+        targetLabel: `${student.name} (${transactionRef})`,
+        details: `GHS ${payment.priceGhs} via ${paymentMethod} · ${pkg.name} · Stage: ${activationAfter.label}${
+          paymentNotes ? ` · ${paymentNotes}` : ''
+        }`,
+      });
+
+      saveDb(db);
+      res.status(201).json({
+        payment,
+        student: buildStudentRecord(db, student),
+      });
+    }
+  );
+
+  // ==========================================================================
+  // 3C. 1-CLICK APPROVE STUDENT'S REGISTRATION-SELECTED SUBJECTS
+  // ==========================================================================
+
+  app.post(
+    '/api/admin/user-management/students/:studentId/approve-selected-subjects',
+    requireAdmin,
+    (req: UserManagementAuthRequest, res: Response) => {
+      const db = getDb();
+      const studentId = cleanText(req.params.studentId, 120);
+      const student = db.users.find((u) => u.id === studentId && u.role === 'student');
+      if (!student) {
+        res.status(404).json({ error: 'Student account not found.' });
+        return;
+      }
+      if (!isStudentApproved(student)) {
+        res.status(403).json({
+          error: 'Approve the student account first before allocating subjects.',
+        });
+        return;
+      }
+
+      const linkedAdmission = db.admissions.find(
+        (a) =>
+          a.userId === student.id ||
+          (a.contactEmail && a.contactEmail.trim().toLowerCase() === student.email.trim().toLowerCase())
+      );
+      const requestedNames = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(student.selectedSubjects) ? student.selectedSubjects : []),
+            ...(Array.isArray(linkedAdmission?.subjects) ? linkedAdmission!.subjects : []),
+          ]
+            .map((s) => (typeof s === 'string' ? s.trim() : ''))
+            .filter(Boolean)
+        )
+      );
+
+      if (requestedNames.length === 0) {
+        res.status(400).json({
+          error: 'This student did not select preferred subjects during registration. Assign subjects manually instead.',
+        });
+        return;
+      }
+
+      const catalog = buildSchedulingCatalog(db);
+      const studentTrack = resolveUserTrack(student.gradeLevel);
+      const trackCatalog = catalog.filter((c) => c.level === studentTrack);
+      const nowIso = new Date().toISOString();
+      const addedSubjects: string[] = [];
+      const unmatchedSubjects: string[] = [];
+
+      for (const rawName of requestedNames) {
+        const lower = rawName.toLowerCase();
+        const match =
+          trackCatalog.find((c) => c.subjectKey === rawName || c.subjectName.toLowerCase() === lower) ||
+          trackCatalog.find((c) => c.subjectName.toLowerCase().includes(lower) || lower.includes(c.subjectName.toLowerCase())) ||
+          catalog.find((c) => c.subjectKey === rawName || c.subjectName.toLowerCase() === lower);
+
+        if (!match) {
+          unmatchedSubjects.push(rawName);
+          continue;
+        }
+
+        const exists = db.studentSubjectEnrollments.some(
+          (e) => e.studentId === student.id && e.subjectKey === match.subjectKey && e.status === 'active'
+        );
+        if (!exists) {
+          db.studentSubjectEnrollments.push({
+            id: `sse-${crypto.randomBytes(6).toString('hex')}`,
+            studentId: student.id,
+            studentName: student.name,
+            studentEmail: student.email,
+            studentGradeLevel: student.gradeLevel || 'JHS 1',
+            subjectKey: match.subjectKey,
+            subjectName: match.subjectName,
+            level: match.level,
+            category: match.category,
+            programme: match.programme,
+            businessOption: match.businessOption,
+            linkedCourseId: match.linkedCourseId,
+            status: 'active',
+            assignedByAdminId: req.authUser!.userId,
+            assignedByAdminName: req.authUser!.name,
+            assignedAt: nowIso,
+            updatedAt: nowIso,
+          });
+          addedSubjects.push(match.subjectName);
+        }
+      }
+
+      syncStudentLegacyFields(db, student);
+      const activationAfter = computeStudentActivationState(db, student);
+
+      if (addedSubjects.length > 0) {
+        createNotification(db, {
+          recipientUserId: student.id,
+          recipientRole: 'student',
+          type: 'enrollment_updated',
+          title: activationAfter.isAccountActive
+            ? 'Subjects Allocated & Account Activated!'
+            : 'Selected Subjects Approved & Allocated',
+          message: activationAfter.isAccountActive
+            ? `Your subjects (${addedSubjects.join(', ')}) have been allocated and your student account is now Active!`
+            : `Your subjects (${addedSubjects.join(', ')}) have been allocated. Complete payment verification to activate full learning access.`,
+        });
+
+        recordAdminAuditLog(db, {
+          adminUserId: req.authUser!.userId,
+          adminName: req.authUser!.name,
+          action: 'Approved student registration-selected subjects',
+          targetType: 'student',
+          targetId: student.id,
+          targetLabel: `${student.name} (${student.email})`,
+          details: `Allocated: ${addedSubjects.join(', ')}${
+            unmatchedSubjects.length > 0 ? ` | Unmatched: ${unmatchedSubjects.join(', ')}` : ''
+          }`,
+        });
+
+        saveDb(db);
+      }
+
+      res.json({
+        student: buildStudentRecord(db, student),
+        addedSubjects,
+        unmatchedSubjects,
+      });
     }
   );
 

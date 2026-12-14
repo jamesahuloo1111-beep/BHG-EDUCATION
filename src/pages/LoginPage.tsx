@@ -19,7 +19,7 @@ import {
   groupTeacherSubjectsByLevelAndCategory,
   makeTeacherSubjectKey,
 } from '../lib/curriculumCatalog';
-import { resolveUserTrack, SHS_PROGRAMMES } from '../lib/packages';
+import { resolveUserTrack, SHS_PROGRAMMES, TUITION_PACKAGES } from '../lib/packages';
 import type { Course, ShsProgramme, TeacherAssignedSubject } from '../types/lms';
 import { LogoIcon } from '../components/Layout';
 import { DateOfBirthField } from '../components/DateOfBirthField';
@@ -61,6 +61,8 @@ export const LoginPage: React.FC = () => {
   const [studentBirthdayVisibility, setStudentBirthdayVisibility] = useState(true);
   const [studentGrade, setStudentGrade] = useState('JHS 3 / BECE');
   const [studentShsProgramme, setStudentShsProgramme] = useState<ShsProgramme>('Science');
+  const [studentPackageId, setStudentPackageId] = useState<string>(TUITION_PACKAGES[0]?.id || 'basic-core');
+  const [studentSelectedSubjects, setStudentSelectedSubjects] = useState<string[]>([]);
   const [inviteDetails, setInviteDetails] = useState<{
     studentName: string;
     studentCode?: string;
@@ -307,6 +309,8 @@ export const LoginPage: React.FC = () => {
           dateOfBirth: studentDob.trim() || undefined,
           birthdayVisibility: studentBirthdayVisibility,
           shsProgramme: track === 'SHS / WASSCE' ? studentShsProgramme : undefined,
+          tuitionPackageId: studentPackageId || undefined,
+          selectedSubjects: studentSelectedSubjects.length > 0 ? studentSelectedSubjects : undefined,
           role: 'student',
         });
       }
@@ -776,6 +780,73 @@ export const LoginPage: React.FC = () => {
                           placeholder="e.g. 024 000 0000"
                         />
                       </label>
+                      {/* Preferred Learning Package */}
+                      <label className="block space-y-1.5">
+                        <span className="text-xs font-semibold text-brand-navy">
+                          Preferred Learning Package
+                        </span>
+                        <select
+                          value={studentPackageId}
+                          onChange={(e) => setStudentPackageId(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-brand-navy/20 focus:border-brand-navy outline-none text-sm bg-white"
+                        >
+                          {TUITION_PACKAGES.map((pkg) => (
+                            <option key={pkg.id} value={pkg.id}>
+                              {pkg.name} — GHS {pkg.priceGhs} / {pkg.billingCycle}
+                            </option>
+                          ))}
+                          <option value="">Undecided — Choose with Administration later</option>
+                        </select>
+                      </label>
+
+                      {/* Preferred Subjects for Selected Level */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-brand-navy">
+                            Preferred Subjects ({resolveUserTrack(studentGrade)})
+                          </span>
+                          <span className="text-xs font-semibold text-brand-gold tabular-nums">
+                            {studentSelectedSubjects.length} selected
+                          </span>
+                        </div>
+                        <div className="max-h-44 overflow-y-auto rounded-lg border border-brand-navy/20 bg-brand-offwhite p-2.5">
+                          <div className="flex flex-wrap gap-1.5">
+                            {Array.from(
+                              new Set(
+                                catalogSubjects
+                                  .filter((s) => s.level === resolveUserTrack(studentGrade))
+                                  .map((s) => s.subjectName)
+                              )
+                            ).map((subjectName) => {
+                              const checked = studentSelectedSubjects.includes(subjectName);
+                              return (
+                                <button
+                                  key={subjectName}
+                                  type="button"
+                                  onClick={() =>
+                                    setStudentSelectedSubjects((prev) =>
+                                      prev.includes(subjectName)
+                                        ? prev.filter((item) => item !== subjectName)
+                                        : [...prev, subjectName]
+                                    )
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                                    checked
+                                      ? 'bg-brand-navy border-brand-navy text-white'
+                                      : 'bg-white border-brand-navy/20 text-brand-navy hover:border-brand-gold'
+                                  }`}
+                                >
+                                  {subjectName}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-brand-navy/60">
+                          Your preferred subjects are saved with your application for B.H.G Administration review and allocation.
+                        </p>
+                      </div>
+
                       <div className="space-y-2">
                         <DateOfBirthField
                           required
@@ -841,8 +912,8 @@ export const LoginPage: React.FC = () => {
 
                   <div className="p-3.5 rounded-lg bg-brand-offwhite border border-brand-navy/10 text-xs text-brand-navy/75 leading-relaxed">
                     {studentMode === 'register'
-                      ? `Your portal opens strictly for your selected track (${resolveUserTrack(studentGrade)}), showing only Core & Elective subjects for that level.`
-                      : 'Courses unlock once B.H.G Administration confirms your online monthly tuition plan payment. Students access only subjects within their registered track.'}
+                      ? `New accounts start as Registered (Pending Administrator Approval · Payment Pending · Not Yet Activated). Learning materials, allocated subjects, and live classes unlock only after Approval, Payment Verification (online or manual MoMo/Bank), and Subject Allocation for ${resolveUserTrack(studentGrade)}.`
+                      : 'Access to subjects, learning materials, and live classes unlocks once your account is Approved, Payment Verified, and Subjects Allocated by B.H.G Administration.'}
                   </div>
 
                   <button
